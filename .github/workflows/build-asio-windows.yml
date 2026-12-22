@@ -102,6 +102,8 @@ jobs:
           }
 
       - name: Install dependencies (frozen bun.lock)
+        env:
+          NODE_ENV: "development"
         run: bun install --frozen-lockfile
 
       - name: Verify Electron version and node-gyp availability
@@ -322,22 +324,59 @@ jobs:
           }
           Write-Host "OK: teac144_asio.node es un binario PE32+ x64 válido sin dependencias del Steinberg SDK."
 
+      - name: Install Electron 45.8.2 Windows x64 binary (via official install.js)
+        env:
+          ELECTRON_INSTALL_PLATFORM: "win32"
+          ELECTRON_INSTALL_ARCH: "x64"
+        run: |
+          $electronInstallJs = Join-Path $PWD 'node_modules\electron\install.js'
+          $electronExe = Join-Path $PWD 'node_modules\electron\dist\electron.exe'
+          $electronVersionFile = Join-Path $PWD 'node_modules\electron\dist\version'
+
+          if (-not (Test-Path -Path $electronInstallJs -PathType Leaf)) {
+            Write-Error "No se encontró node_modules\electron\install.js."
+            exit 1
+          }
+
+          if (-not (Test-Path -Path $electronExe -PathType Leaf)) {
+            Write-Host "electron@45.8.2 no define script postinstall; ejecutando node_modules\electron\install.js (win32/x64)..."
+            & node $electronInstallJs
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "Falló la descarga/extracción de Electron 45.8.2 (exit $LASTEXITCODE)."
+              exit 1
+            }
+          }
+
+          if (-not (Test-Path -Path $electronExe -PathType Leaf)) {
+            Write-Error "node_modules\electron\dist\electron.exe no existe tras ejecutar install.js."
+            exit 1
+          }
+
+          if (Test-Path -Path $electronVersionFile -PathType Leaf) {
+            $distVer = (Get-Content -Path $electronVersionFile -Raw).Trim().TrimStart('v')
+            Write-Host "OK: Electron dist/version = $distVer ($electronExe)"
+            if ($distVer -ne $env:EXPECTED_ELECTRON_VERSION) {
+              Write-Error "Versión del binario Electron inesperada: $distVer (esperado $env:EXPECTED_ELECTRON_VERSION)."
+              exit 1
+            }
+          } else {
+            Write-Host "OK: Electron executable encontrado en $electronExe"
+          }
+
       - name: Verify addon loading in Electron 45.8.2 and all 15 N-API exports
         run: |
           $electronExe = Join-Path $PWD 'node_modules\electron\dist\electron.exe'
-          $electronCmd = Join-Path $PWD 'node_modules\.bin\electron.cmd'
-          $electronBin = if (Test-Path -Path $electronExe -PathType Leaf) { $electronExe } else { $electronCmd }
           $verifyScript = Join-Path $PWD 'native\asio\scripts\verify-asio-runtime.mjs'
           $reportPath = Join-Path $PWD 'asio-verify-report.json'
 
-          if (-not (Test-Path -Path $electronBin -PathType Leaf)) {
-            Write-Error "No se encontró Electron en: $electronExe ni en $electronCmd"
+          if (-not (Test-Path -Path $electronExe -PathType Leaf)) {
+            Write-Error "No se encontró Electron en: $electronExe"
             exit 1
           }
 
           $env:ELECTRON_RUN_AS_NODE = '1'
           try {
-            $jsonOut = & $electronBin $verifyScript --json
+            $jsonOut = & $electronExe $verifyScript --json
             $verifyExit = $LASTEXITCODE
           } finally {
             Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
