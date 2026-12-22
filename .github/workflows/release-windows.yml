@@ -1,0 +1,91 @@
+name: Release Windows x64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build TEAC 144 Autónomo (Windows x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Type-check web app
+        run: npm run lint
+
+      - name: Type-check desktop layer
+        run: npm run lint:desktop
+
+      - name: Build web and desktop bundles
+        run: npm run build:app
+
+      - name: Verify desktop build and configuration
+        run: npm run check:desktop
+
+      - name: Build Windows NSIS installer (x64)
+        run: npm run dist:win:nsis
+
+      - name: Build Windows Portable executable (x64)
+        run: npm run dist:win:portable
+
+      - name: Verify generated executables
+        shell: pwsh
+        run: |
+          $required = @(
+            "release/TEAC144_SETUP.exe",
+            "release/TEAC144_PORTABLE.exe"
+          )
+          foreach ($file in $required) {
+            if (-not (Test-Path -Path $file -PathType Leaf)) {
+              Write-Error "Missing expected executable: $file"
+              exit 1
+            }
+            $size = (Get-Item -Path $file).Length
+            if ($size -le 0) {
+              Write-Error "Executable is empty: $file"
+              exit 1
+            }
+            Write-Host "OK: $file ($size bytes)"
+          }
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $files = @(
+            "release/TEAC144_SETUP.exe",
+            "release/TEAC144_PORTABLE.exe"
+          )
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            $name = Split-Path -Path $file -Leaf
+            "$hash  $name"
+          }
+          $outPath = Join-Path (Resolve-Path "release") "SHA256SUMS.txt"
+          [System.IO.File]::WriteAllLines($outPath, $lines, [System.Text.UTF8Encoding]::new($false))
+          Get-Content -Path $outPath
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: teac144-autonomo-windows-x64
+          if-no-files-found: error
+          path: |
+            release/TEAC144_SETUP.exe
+            release/TEAC144_PORTABLE.exe
+            release/SHA256SUMS.txt
