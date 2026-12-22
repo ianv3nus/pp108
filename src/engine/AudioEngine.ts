@@ -651,6 +651,7 @@ export class AudioEngine {
   private nativeBridge: CaseNativeAudioBridgeGlobal | null = null;
   private nativeAudioEngaged = false;
   private nativeAudioStatus: NativeAudioEngineStatus | null = null;
+  private nativeEnumerateInFlight: Promise<NativeAudioDeviceDescriptor[]> | null = null;
   private nativeBridgeCleanups: Array<() => void> = [];
   private deviceSampleRate: number = PROJECT_SAMPLE_RATE;
   private srcActive = false;
@@ -4365,15 +4366,31 @@ export class AudioEngine {
   public async getNativeAudioDevices(
     preferredBackend?: NativeBackendSelectionMode
   ): Promise<NativeAudioDeviceDescriptor[]> {
+    if (this.nativeEnumerateInFlight) {
+      return this.nativeEnumerateInFlight;
+    }
     const bridge = this.bindNativeBridgeListenersIfAvailable();
     if (!bridge || typeof bridge.enumerateDevices !== 'function') {
       return [];
     }
-    try {
-      return await bridge.enumerateDevices(preferredBackend);
-    } catch {
-      return [];
-    }
+    const req = (async (): Promise<NativeAudioDeviceDescriptor[]> => {
+      try {
+        const list = await bridge.enumerateDevices!(preferredBackend);
+        if (typeof bridge.getStatus === 'function') {
+          this.nativeAudioStatus = bridge.getStatus();
+        }
+        return Array.isArray(list) ? list : [];
+      } catch {
+        if (typeof bridge.getStatus === 'function') {
+          this.nativeAudioStatus = bridge.getStatus();
+        }
+        return [];
+      } finally {
+        this.nativeEnumerateInFlight = null;
+      }
+    })();
+    this.nativeEnumerateInFlight = req;
+    return req;
   }
 
   public async configureNativeAudioBackend(config: {

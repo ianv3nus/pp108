@@ -2549,6 +2549,12 @@ export const App: React.FC = () => {
     void engine.ensureAudioInputDevices();
   }, [engine]);
 
+  const handleEnumerateNativeDevices = useCallback(
+    (preferredBackend?: Parameters<AudioEngine['getNativeAudioDevices']>[0]) =>
+      engine.getNativeAudioDevices(preferredBackend),
+    [engine]
+  );
+
   // Isolate pre-fader input signal polling (~10 Hz) in an external per-channel store so <App /> does not re-render on level ticks
   const hasAnyMicLineChannel = useMemo(
     () =>
@@ -4624,9 +4630,7 @@ export const App: React.FC = () => {
                 refreshSnapshot();
                 setDiagnosticsTick((t) => t + 1);
               }}
-              onEnumerateNativeDevices={(preferredBackend) =>
-                engine.getNativeAudioDevices(preferredBackend)
-              }
+              onEnumerateNativeDevices={handleEnumerateNativeDevices}
               onConfigureNativeBackend={async (cfg) => {
                 const res = await engine.configureNativeAudioBackend(cfg);
                 refreshSnapshot();

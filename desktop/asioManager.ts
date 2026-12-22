@@ -139,6 +139,9 @@ export class DesktopAsioManager {
   private recoveringFromReset = false;
   private dspNeedsResync = false;
   private stopAckWaiters: Array<() => void> = [];
+  private inFlightEnumeratePromise: Promise<Array<Record<string, unknown>>> | null = null;
+  private activeControlOp: 'enumerate' | 'start' | 'recover' | 'stop' | 'controlPanel' | null = null;
+  private lastEnumerateError: string | null = null;
 
   constructor(
     appPath: string,
@@ -488,8 +491,12 @@ export class DesktopAsioManager {
       );
     }
     const base = this.addon.getStatus();
+    const resolvedLastError =
+      base.lastError ??
+      (base.state !== 'running' && this.lastEnumerateError ? this.lastEnumerateError : undefined);
     return {
       ...base,
+      ...(resolvedLastError !== undefined ? { lastError: resolvedLastError } : {}),
       dspSynced: this.dspNeedsResync ? false : Boolean(base.dspSynced),
       dspAvgUs: this.latestWorkerStats.dspAvgUs,
       dspP95Us: this.latestWorkerStats.dspP95Us,
@@ -508,48 +515,100 @@ export class DesktopAsioManager {
   }
 
   public async enumerateDevices(): Promise<Array<Record<string, unknown>>> {
-    const addon = this.ensureAddonLoaded();
-    if (!addon) {
-      this.logger.log('WARN', 'enumerate', 'enumerateDevices called without native addon', {
-        error: this.addonLoadError,
-      });
+    if (this.inFlightEnumeratePromise) {
+      this.logger.log('INFO', 'enumerate', 'Coalescing concurrent enumerateDevices() into in-flight request');
+      return this.inFlightEnumeratePromise;
+    }
+    if (this.activeControlOp) {
+      const msg = `Ya hay una operación ASIO en curso (${this.activeControlOp}). Esperá a que finalice antes de re-enumerar.`;
+      this.lastEnumerateError = msg;
+      this.logger.log('WARN', 'enumerate', msg);
       return [];
     }
-    this.logger.log('INFO', 'enumerate', 'Starting ASIO driver enumeration');
-    try {
-      const list = addon.enumerateDrivers();
-      const presonus = list.filter((d) => {
-        const hay = `${d.name ?? ''} ${d.driverName ?? ''} ${d.manufacturerHint ?? ''}`.toLowerCase();
-        return hay.includes('presonus') || hay.includes('audiobox');
-      });
-      this.logger.log('INFO', 'enumerate', `Enumerated ${list.length} ASIO driver(s)`, {
-        presonusDetected: presonus.length > 0,
-        presonusDrivers: presonus.map((d) => ({
-          id: d.id,
-          name: d.name,
-          driverName: d.driverName,
-          available: d.available,
-          unavailableReason: d.unavailableReason ?? null,
-        })),
-        drivers: list.map((d) => ({
-          id: d.id,
-          name: d.name,
-          driverName: d.driverName,
-          available: d.available,
-          in: d.maxInputChannels,
-          out: d.maxOutputChannels,
-          rates: d.supportedSampleRatesHz,
-          buffers: d.supportedBufferFrames,
-          unavailableReason: d.unavailableReason ?? null,
-        })),
-      });
-      return list;
-    } catch (err) {
-      this.logger.log('ERROR', 'enumerate', 'Exception during enumerateDrivers()', {
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return [];
-    }
+
+    this.activeControlOp = 'enumerate';
+    let runPromise: Promise<Array<Record<string, unknown>>> | null = null;
+    runPromise = (async (): Promise<Array<Record<string, unknown>>> => {
+      // Yield a microtask so inFlightEnumeratePromise is assigned before any synchronous addon call.
+      await Promise.resolve();
+      if (this.activeControlOp !== 'enumerate') {
+        return [];
+      }
+      const t0 = Date.now();
+      this.lastEnumerateError = null;
+      const addon = this.ensureAddonLoaded();
+      if (!addon) {
+        this.lastEnumerateError = this.addonLoadError ?? 'Addon nativo ASIO no disponible.';
+        this.logger.log('WARN', 'enumerate', 'enumerateDevices called without native addon', {
+          error: this.addonLoadError,
+        });
+        this.callbacks.onStatusChange(this.getStatus());
+        return [];
+      }
+      this.logger.log('INFO', 'enumerate', 'Starting ASIO driver enumeration (single-flight)');
+      try {
+        const list = addon.enumerateDrivers();
+        const elapsedMs = Date.now() - t0;
+        const postStatus = addon.getStatus();
+        if (postStatus.state === 'error' && postStatus.lastError) {
+          this.lastEnumerateError = String(postStatus.lastError);
+          this.logger.log('ERROR', 'enumerate', 'ASIO driver enumeration entered error state', {
+            elapsedMs,
+            error: this.lastEnumerateError,
+            errorStage: postStatus.errorStage ?? null,
+            errorCode: postStatus.errorCode ?? null,
+            detectedDialogs: postStatus.detectedDialogs ?? [],
+          });
+          this.callbacks.onStatusChange(this.getStatus());
+        }
+        const presonus = list.filter((d) => {
+          const hay = `${d.name ?? ''} ${d.driverName ?? ''} ${d.manufacturerHint ?? ''}`.toLowerCase();
+          return hay.includes('presonus') || hay.includes('audiobox');
+        });
+        this.logger.log('INFO', 'enumerate', `Enumerated ${list.length} ASIO driver(s)`, {
+          elapsedMs,
+          presonusDetected: presonus.length > 0,
+          presonusDrivers: presonus.map((d) => ({
+            id: d.id,
+            name: d.name,
+            driverName: d.driverName,
+            available: d.available,
+            unavailableReason: d.unavailableReason ?? null,
+          })),
+          drivers: list.map((d) => ({
+            id: d.id,
+            name: d.name,
+            driverName: d.driverName,
+            available: d.available,
+            in: d.maxInputChannels,
+            out: d.maxOutputChannels,
+            rates: d.supportedSampleRatesHz,
+            buffers: d.supportedBufferFrames,
+            unavailableReason: d.unavailableReason ?? null,
+          })),
+        });
+        return list;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.lastEnumerateError = msg;
+        this.logger.log('ERROR', 'enumerate', 'Exception during enumerateDrivers()', {
+          elapsedMs: Date.now() - t0,
+          error: msg,
+        });
+        this.callbacks.onStatusChange(this.getStatus());
+        return [];
+      } finally {
+        if (this.inFlightEnumeratePromise === runPromise) {
+          this.inFlightEnumeratePromise = null;
+        }
+        if (this.activeControlOp === 'enumerate') {
+          this.activeControlOp = null;
+        }
+      }
+    })();
+
+    this.inFlightEnumeratePromise = runPromise;
+    return runPromise;
   }
 
   public async configureAndStart(config: {
@@ -558,100 +617,122 @@ export class DesktopAsioManager {
     preferredBufferFrames: number;
     channelCount?: number;
   }): Promise<{ ok: boolean; status: Record<string, unknown>; error?: string }> {
-    this.logger.log('INFO', 'start', 'configureAndStart requested', {
-      deviceId: config.deviceId ?? null,
-      requestedSampleRateHz: config.sampleRateHz,
-      requestedBufferFrames: config.preferredBufferFrames,
-      channelCount: config.channelCount ?? null,
-    });
-
-    const addon = this.ensureAddonLoaded();
-    if (!addon) {
-      const error = this.addonLoadError ?? 'Addon nativo ASIO no disponible.';
-      this.logger.log('ERROR', 'start', `Native addon unavailable; Web Audio fallback remains active: ${error}`);
-      const status = this.buildUnavailableStatus(error);
-      this.callbacks.onStatusChange(status);
-      return { ok: false, status, error };
+    if (this.activeControlOp) {
+      const error = `Ya hay una operación ASIO en curso (${this.activeControlOp}). Esperá a que finalice.`;
+      this.logger.log('WARN', 'start', error);
+      return { ok: false, status: this.getStatus(), error };
     }
-    if (!this.ensureSharedBuffers()) {
-      const error = 'No se pudieron vincular los SharedArrayBuffers lock-free con el addon ASIO.';
-      this.logger.log('ERROR', 'start', error);
-      const status = this.buildUnavailableStatus(error);
-      this.callbacks.onStatusChange(status);
-      return { ok: false, status, error };
-    }
-
-    // Ensure any running worker finishes its in-flight drain before addon.start() resets SAB rings.
-    await this.stopWorkerAndWaitAck();
-    let res: ReturnType<AsioNativeAddon['start']>;
+    this.activeControlOp = 'start';
     try {
-      res = addon.start({
-        deviceId: config.deviceId,
-        sampleRateHz: config.sampleRateHz,
-        preferredBufferFrames: config.preferredBufferFrames,
-        channelCount: config.channelCount,
-      });
-    } catch (err) {
-      const error = `Excepción al iniciar ASIO: ${err instanceof Error ? err.message : String(err)}`;
-      this.logger.log('ERROR', 'start', `${error} (Web Audio fallback remains active)`);
-      const status = this.getStatus();
-      status.state = 'error';
-      status.lastError = error;
-      this.callbacks.onStatusChange(status);
-      return { ok: false, status, error };
-    }
-
-    if (res.ok) {
-      const activeSr = Number(res.status.sampleRateHz) || config.sampleRateHz;
-      const activeBuf = Number(res.status.bufferFrames) || config.preferredBufferFrames;
-      this.logger.log('INFO', 'start', 'ASIO stream started successfully', {
-        deviceName: res.status.deviceName ?? null,
-        driverName: res.status.driverName ?? null,
+      this.logger.log('INFO', 'start', 'configureAndStart requested', {
+        deviceId: config.deviceId ?? null,
         requestedSampleRateHz: config.sampleRateHz,
-        actualSampleRateHz: activeSr,
         requestedBufferFrames: config.preferredBufferFrames,
-        actualBufferFrames: activeBuf,
-        reportedInputLatencyMs: res.status.reportedInputLatencyMs ?? null,
-        reportedOutputLatencyMs: res.status.reportedOutputLatencyMs ?? null,
+        channelCount: config.channelCount ?? null,
       });
-      this.ensureWorker(activeSr, activeBuf);
-      this.postWorker({ type: 'resetStats' });
-      this.postWorker({ type: 'start' });
-      this.startMonitorTimer();
-    } else {
-      this.logger.log('ERROR', 'start', 'ASIO start failed; Web Audio fallback remains active', {
-        error: res.error ?? null,
-        errorStage: res.status.errorStage ?? null,
-        errorCode: res.status.errorCode ?? null,
-        detectedDialogs: res.status.detectedDialogs ?? [],
-      });
-    }
 
-    const merged = this.getStatus();
-    this.callbacks.onStatusChange(merged);
-    return { ok: res.ok, status: merged, error: res.error };
+      const addon = this.ensureAddonLoaded();
+      if (!addon) {
+        const error = this.addonLoadError ?? 'Addon nativo ASIO no disponible.';
+        this.logger.log('ERROR', 'start', `Native addon unavailable; Web Audio fallback remains active: ${error}`);
+        const status = this.buildUnavailableStatus(error);
+        this.callbacks.onStatusChange(status);
+        return { ok: false, status, error };
+      }
+      if (!this.ensureSharedBuffers()) {
+        const error = 'No se pudieron vincular los SharedArrayBuffers lock-free con el addon ASIO.';
+        this.logger.log('ERROR', 'start', error);
+        const status = this.buildUnavailableStatus(error);
+        this.callbacks.onStatusChange(status);
+        return { ok: false, status, error };
+      }
+
+      // Ensure any running worker finishes its in-flight drain before addon.start() resets SAB rings.
+      await this.stopWorkerAndWaitAck();
+      let res: ReturnType<AsioNativeAddon['start']>;
+      try {
+        res = addon.start({
+          deviceId: config.deviceId,
+          sampleRateHz: config.sampleRateHz,
+          preferredBufferFrames: config.preferredBufferFrames,
+          channelCount: config.channelCount,
+        });
+      } catch (err) {
+        const error = `Excepción al iniciar ASIO: ${err instanceof Error ? err.message : String(err)}`;
+        this.logger.log('ERROR', 'start', `${error} (Web Audio fallback remains active)`);
+        const status = this.getStatus();
+        status.state = 'error';
+        status.lastError = error;
+        this.callbacks.onStatusChange(status);
+        return { ok: false, status, error };
+      }
+
+      if (res.ok) {
+        this.lastEnumerateError = null;
+        const activeSr = Number(res.status.sampleRateHz) || config.sampleRateHz;
+        const activeBuf = Number(res.status.bufferFrames) || config.preferredBufferFrames;
+        this.logger.log('INFO', 'start', 'ASIO stream started successfully', {
+          deviceName: res.status.deviceName ?? null,
+          driverName: res.status.driverName ?? null,
+          requestedSampleRateHz: config.sampleRateHz,
+          actualSampleRateHz: activeSr,
+          requestedBufferFrames: config.preferredBufferFrames,
+          actualBufferFrames: activeBuf,
+          reportedInputLatencyMs: res.status.reportedInputLatencyMs ?? null,
+          reportedOutputLatencyMs: res.status.reportedOutputLatencyMs ?? null,
+        });
+        this.ensureWorker(activeSr, activeBuf);
+        this.postWorker({ type: 'resetStats' });
+        this.postWorker({ type: 'start' });
+        this.startMonitorTimer();
+      } else {
+        this.logger.log('ERROR', 'start', 'ASIO start failed; Web Audio fallback remains active', {
+          error: res.error ?? null,
+          errorStage: res.status.errorStage ?? null,
+          errorCode: res.status.errorCode ?? null,
+          detectedDialogs: res.status.detectedDialogs ?? [],
+        });
+      }
+
+      const merged = this.getStatus();
+      this.callbacks.onStatusChange(merged);
+      return { ok: res.ok, status: merged, error: res.error };
+    } finally {
+      if (this.activeControlOp === 'start') {
+        this.activeControlOp = null;
+      }
+    }
   }
 
   public async stopStream(): Promise<Record<string, unknown>> {
     this.logger.log('INFO', 'stop', 'stopStream requested');
-    this.stopMonitorTimer();
-    await this.stopWorkerAndWaitAck();
-    if (this.addon) {
-      try {
-        const stopRes = this.addon.stop();
-        this.logger.log(stopRes.ok ? 'INFO' : 'WARN', 'stop', 'addon.stop() finished', {
-          ok: stopRes.ok,
-          error: stopRes.error ?? null,
-        });
-      } catch (err) {
-        this.logger.log('ERROR', 'stop', 'Exception during addon.stop()', {
-          error: err instanceof Error ? err.message : String(err),
-        });
+    const prevOp = this.activeControlOp;
+    this.activeControlOp = 'stop';
+    try {
+      this.stopMonitorTimer();
+      await this.stopWorkerAndWaitAck();
+      if (this.addon) {
+        try {
+          const stopRes = this.addon.stop();
+          this.logger.log(stopRes.ok ? 'INFO' : 'WARN', 'stop', 'addon.stop() finished', {
+            ok: stopRes.ok,
+            error: stopRes.error ?? null,
+            prevOp,
+          });
+        } catch (err) {
+          this.logger.log('ERROR', 'stop', 'Exception during addon.stop()', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      const merged = this.getStatus();
+      this.callbacks.onStatusChange(merged);
+      return merged;
+    } finally {
+      if (this.activeControlOp === 'stop') {
+        this.activeControlOp = null;
       }
     }
-    const merged = this.getStatus();
-    this.callbacks.onStatusChange(merged);
-    return merged;
   }
 
   public async recoverDevice(): Promise<{
@@ -659,45 +740,57 @@ export class DesktopAsioManager {
     status: Record<string, unknown>;
     error?: string;
   }> {
-    this.logger.log('INFO', 'recover', 'recoverDevice requested');
-    const addon = this.ensureAddonLoaded();
-    if (!addon) {
-      const error = this.addonLoadError ?? 'Addon nativo ASIO no disponible.';
-      this.logger.log('ERROR', 'recover', error);
-      return { ok: false, status: this.buildUnavailableStatus(error), error };
+    if (this.activeControlOp) {
+      const error = `Ya hay una operación ASIO en curso (${this.activeControlOp}). Esperá a que finalice antes de reconectar.`;
+      this.logger.log('WARN', 'recover', error);
+      return { ok: false, status: this.getStatus(), error };
     }
-    // Wait until worker finishes any in-flight drain before native recover resets SAB rings.
-    await this.stopWorkerAndWaitAck();
-    let res: ReturnType<AsioNativeAddon['recover']>;
+    this.activeControlOp = 'recover';
     try {
-      res = addon.recover();
-    } catch (err) {
-      const error = `Excepción al recuperar ASIO: ${err instanceof Error ? err.message : String(err)}`;
-      this.logger.log('ERROR', 'recover', error);
-      const status = this.getStatus();
-      status.state = 'error';
-      status.lastError = error;
-      this.callbacks.onStatusChange(status);
-      return { ok: false, status, error };
+      this.logger.log('INFO', 'recover', 'recoverDevice requested');
+      const addon = this.ensureAddonLoaded();
+      if (!addon) {
+        const error = this.addonLoadError ?? 'Addon nativo ASIO no disponible.';
+        this.logger.log('ERROR', 'recover', error);
+        return { ok: false, status: this.buildUnavailableStatus(error), error };
+      }
+      // Wait until worker finishes any in-flight drain before native recover resets SAB rings.
+      await this.stopWorkerAndWaitAck();
+      let res: ReturnType<AsioNativeAddon['recover']>;
+      try {
+        res = addon.recover();
+      } catch (err) {
+        const error = `Excepción al recuperar ASIO: ${err instanceof Error ? err.message : String(err)}`;
+        this.logger.log('ERROR', 'recover', error);
+        const status = this.getStatus();
+        status.state = 'error';
+        status.lastError = error;
+        this.callbacks.onStatusChange(status);
+        return { ok: false, status, error };
+      }
+      if (res.ok) {
+        const activeSr = Number(res.status.sampleRateHz) || 48000;
+        const activeBuf = Number(res.status.bufferFrames) || 128;
+        this.logger.log('INFO', 'recover', 'ASIO device recovered', { activeSr, activeBuf });
+        this.ensureWorker(activeSr, activeBuf);
+        this.postWorker({ type: 'start' });
+        this.startMonitorTimer();
+      } else {
+        this.logger.log('ERROR', 'recover', 'ASIO recover failed', {
+          error: res.error ?? null,
+          errorStage: res.status.errorStage ?? null,
+          errorCode: res.status.errorCode ?? null,
+          detectedDialogs: res.status.detectedDialogs ?? [],
+        });
+      }
+      const merged = this.getStatus();
+      this.callbacks.onStatusChange(merged);
+      return { ok: res.ok, status: merged, error: res.error };
+    } finally {
+      if (this.activeControlOp === 'recover') {
+        this.activeControlOp = null;
+      }
     }
-    if (res.ok) {
-      const activeSr = Number(res.status.sampleRateHz) || 48000;
-      const activeBuf = Number(res.status.bufferFrames) || 128;
-      this.logger.log('INFO', 'recover', 'ASIO device recovered', { activeSr, activeBuf });
-      this.ensureWorker(activeSr, activeBuf);
-      this.postWorker({ type: 'start' });
-      this.startMonitorTimer();
-    } else {
-      this.logger.log('ERROR', 'recover', 'ASIO recover failed', {
-        error: res.error ?? null,
-        errorStage: res.status.errorStage ?? null,
-        errorCode: res.status.errorCode ?? null,
-        detectedDialogs: res.status.detectedDialogs ?? [],
-      });
-    }
-    const merged = this.getStatus();
-    this.callbacks.onStatusChange(merged);
-    return { ok: res.ok, status: merged, error: res.error };
   }
 
   public async openControlPanel(): Promise<{
@@ -706,13 +799,22 @@ export class DesktopAsioManager {
     error?: string;
   }> {
     this.logger.log('INFO', 'controlPanel', 'openControlPanel requested');
-    const addon = this.ensureAddonLoaded();
-    if (!addon) {
-      const error = this.addonLoadError ?? 'Addon nativo ASIO no disponible.';
-      return { ok: false, status: this.buildUnavailableStatus(error), error };
+    // Never load the native addon or spawn the STA thread just to fail when no ASIO driver is active.
+    if (!this.addon || !this.isConnected()) {
+      const error = this.addon
+        ? 'No hay ningún driver ASIO activo para abrir el panel de control.'
+        : (this.addonLoadError ?? 'No hay ningún driver ASIO activo para abrir el panel de control.');
+      this.logger.log('WARN', 'controlPanel', error);
+      return { ok: false, status: this.getStatus(), error };
     }
+    if (this.activeControlOp) {
+      const error = `Ya hay una operación ASIO en curso (${this.activeControlOp}). Esperá a que finalice.`;
+      this.logger.log('WARN', 'controlPanel', error);
+      return { ok: false, status: this.getStatus(), error };
+    }
+    this.activeControlOp = 'controlPanel';
     try {
-      const res = addon.openControlPanel();
+      const res = this.addon.openControlPanel();
       this.logger.log(res.ok ? 'INFO' : 'WARN', 'controlPanel', 'openControlPanel completed', {
         ok: res.ok,
         error: res.error ?? null,
@@ -722,6 +824,10 @@ export class DesktopAsioManager {
       const error = `Excepción al abrir panel ASIO: ${err instanceof Error ? err.message : String(err)}`;
       this.logger.log('ERROR', 'controlPanel', error);
       return { ok: false, status: this.getStatus(), error };
+    } finally {
+      if (this.activeControlOp === 'controlPanel') {
+        this.activeControlOp = null;
+      }
     }
   }
 

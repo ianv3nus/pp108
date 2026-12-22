@@ -391,8 +391,15 @@ function registerIpcHandlers(): void {
     }
   );
   ipcMain.handle('teac144:asio:control-panel', async () => {
+    if (!asioManager) {
+      return {
+        ok: false,
+        status: buildIdleNativeStatus(null),
+        error: 'No hay ningún driver ASIO activo para abrir el panel de control.',
+      };
+    }
     try {
-      return await ensureAsioManager().openControlPanel();
+      return await asioManager.openControlPanel();
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e);
       getStartupDiagLogger().log('ERROR', 'ipc-control-panel', error);

@@ -232,6 +232,7 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
   const [nativeDeviceId, setNativeDeviceId] = React.useState<string>('');
   const [nativeBufferFrames, setNativeBufferFrames] = React.useState<NativeBufferFramesOption>(64);
   const [nativeBusy, setNativeBusy] = React.useState(false);
+  const [nativeEnumerating, setNativeEnumerating] = React.useState(false);
   const [nativeActionMsg, setNativeActionMsg] = React.useState<string | null>(null);
   const [previousNativeConfig, setPreviousNativeConfig] = React.useState<{
     backendPreference: NativeBackendSelectionMode;
@@ -248,40 +249,33 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
   } | null>(null);
   const [diagLogPath, setDiagLogPath] = React.useState<string | null>(null);
   const [diagLogStatus, setDiagLogStatus] = React.useState<string | null>(null);
+  const [hasEnumeratedNative, setHasEnumeratedNative] = React.useState(false);
   const autoSelectedDeviceRef = React.useRef(false);
+  const mountedRef = React.useRef(true);
+  const nativeActionInFlightRef = React.useRef(false);
+  const enumerateInFlightRef = React.useRef(false);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const backendArch = diagnostics.audioEngine.backendArchitecture;
   const isDesktopNativeDistribution = backendArch?.distributionMode === 'desktop-native-host';
 
+  // Read-only log path lookup when opening the dialog.
+  // NEVER auto-enumerates or loads the native ASIO addon/driver on open or re-render.
   React.useEffect(() => {
     if (!open || !isDesktopNativeDistribution) return;
     let cancelled = false;
-    if (onEnumerateNativeDevices) {
-      void onEnumerateNativeDevices(nativeBackendPref)
-        .then((list) => {
-          if (cancelled) return;
-          setNativeDevices(list);
-          if (list.length > 0 && !autoSelectedDeviceRef.current) {
-            const def =
-              list.find((d) => d.isDefault && d.available) ??
-              list.find((d) => d.available) ??
-              list[0];
-            if (def) {
-              autoSelectedDeviceRef.current = true;
-              setNativeDeviceId(def.id);
-            }
-          }
-        })
-        .catch(() => {
-          // ignore transient enumeration error
-        });
-    }
     const bridge = readGlobalNativeAudioBridge();
     if (bridge?.getDiagnosticLogInfo) {
       void bridge
         .getDiagnosticLogInfo()
         .then((info) => {
-          if (!cancelled && info?.logFilePath) {
+          if (!cancelled && mountedRef.current && info?.logFilePath) {
             setDiagLogPath(info.logFilePath);
           }
         })
@@ -292,7 +286,148 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
     return () => {
       cancelled = true;
     };
-  }, [open, isDesktopNativeDistribution, nativeBackendPref, onEnumerateNativeDevices]);
+  }, [open, isDesktopNativeDistribution]);
+
+  const handleExplicitEnumerateNative = React.useCallback(async () => {
+    if (!onEnumerateNativeDevices) return;
+    if (enumerateInFlightRef.current || nativeActionInFlightRef.current) return;
+    enumerateInFlightRef.current = true;
+    nativeActionInFlightRef.current = true;
+    setNativeBusy(true);
+    setNativeEnumerating(true);
+    setNativeActionMsg(null);
+    setNativeErrorDetails(null);
+
+    const ENUMERATE_TIMEOUT_MS = 18000;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const list = await Promise.race([
+        onEnumerateNativeDevices(nativeBackendPref),
+        new Promise<NativeAudioDeviceDescriptor[]>((_resolve, reject) => {
+          timeoutId = setTimeout(() => {
+            reject(
+              new Error(
+                `Tiempo de espera agotado (${ENUMERATE_TIMEOUT_MS} ms) al enumerar drivers ASIO. Verificá que no haya una ventana modal del driver abierta.`
+              )
+            );
+          }, ENUMERATE_TIMEOUT_MS);
+        }),
+      ]);
+      if (timeoutId) clearTimeout(timeoutId);
+
+      const bridge = readGlobalNativeAudioBridge();
+      const postStatus = bridge?.getStatus?.() ?? null;
+      if (!mountedRef.current) return;
+      if (postStatus?.diagnosticLogPath) {
+        setDiagLogPath(postStatus.diagnosticLogPath);
+      }
+
+      setHasEnumeratedNative(true);
+      setNativeDevices(list);
+
+      if (list.length > 0 && !autoSelectedDeviceRef.current) {
+        const def =
+          list.find((d) => d.isDefault && d.available) ??
+          list.find((d) => d.available) ??
+          list[0];
+        if (def) {
+          autoSelectedDeviceRef.current = true;
+          setNativeDeviceId(def.id);
+        }
+      }
+
+      if (postStatus && postStatus.state === 'error' && postStatus.lastError) {
+        setNativeErrorDetails({
+          message: postStatus.lastError,
+          stage: postStatus.errorStage ?? 'enumerate',
+          code: postStatus.errorCode ?? undefined,
+          dialogs: postStatus.detectedDialogs ?? [],
+        });
+        setNativeActionMsg(postStatus.lastError);
+      } else if (list.length === 0 && postStatus?.lastError) {
+        setNativeErrorDetails({
+          message: postStatus.lastError,
+          stage: postStatus.errorStage ?? 'enumerate',
+          code: postStatus.errorCode ?? undefined,
+          dialogs: postStatus.detectedDialogs ?? [],
+        });
+        setNativeActionMsg(postStatus.lastError);
+      } else {
+        setNativeErrorDetails(null);
+        setNativeActionMsg(
+          list.length > 0
+            ? `Enumerados ${list.length} dispositivo(s) ASIO / nativos.`
+            : 'No se detectaron drivers ASIO disponibles. Web Audio / AudioWorklet sigue activo.'
+        );
+      }
+    } catch (err) {
+      if (timeoutId) clearTimeout(timeoutId);
+      if (!mountedRef.current) return;
+      const errMsg =
+        err instanceof Error
+          ? err.message
+          : 'Error inesperado al enumerar dispositivos ASIO.';
+      setHasEnumeratedNative(true);
+      setNativeErrorDetails({
+        message: errMsg,
+        stage: 'enumerate',
+        code: 'TIMEOUT_OR_ERROR',
+      });
+      setNativeActionMsg(errMsg);
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      enumerateInFlightRef.current = false;
+      nativeActionInFlightRef.current = false;
+      if (mountedRef.current) {
+        setNativeBusy(false);
+        setNativeEnumerating(false);
+      }
+    }
+  }, [nativeBackendPref, onEnumerateNativeDevices]);
+
+  const handleOpenAsioControlPanel = React.useCallback(async () => {
+    const bridge = readGlobalNativeAudioBridge();
+    if (!bridge?.openControlPanel) return;
+    if (nativeActionInFlightRef.current || enumerateInFlightRef.current) return;
+    nativeActionInFlightRef.current = true;
+    setNativeBusy(true);
+    setNativeActionMsg(null);
+    try {
+      const res = await bridge.openControlPanel();
+      if (!mountedRef.current) return;
+      if (res.status?.diagnosticLogPath) {
+        setDiagLogPath(res.status.diagnosticLogPath);
+      }
+      if (res.ok) {
+        setNativeErrorDetails(null);
+        setNativeActionMsg('Panel de control ASIO abierto.');
+      } else {
+        const errMsg = res.error ?? 'No se pudo abrir el panel de control ASIO.';
+        setNativeErrorDetails({
+          message: errMsg,
+          stage: res.errorStage ?? res.status?.errorStage ?? 'controlPanel',
+          code: res.errorCode ?? res.status?.errorCode ?? undefined,
+          dialogs: res.detectedDialogs ?? res.status?.detectedDialogs ?? [],
+        });
+        setNativeActionMsg(errMsg);
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      const errMsg =
+        err instanceof Error ? err.message : 'Excepción al abrir el panel de control ASIO.';
+      setNativeErrorDetails({
+        message: errMsg,
+        stage: 'controlPanel',
+        code: 'EXCEPTION',
+      });
+      setNativeActionMsg(errMsg);
+    } finally {
+      nativeActionInFlightRef.current = false;
+      if (mountedRef.current) {
+        setNativeBusy(false);
+      }
+    }
+  }, []);
 
   if (!open) return null;
 
@@ -871,6 +1006,16 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
                 </label>
               </div>
 
+              {!hasEnumeratedNative && !backendArch?.nativeBridgeDetected && (
+                <div
+                  data-testid="native-lazy-idle-notice"
+                  style={{ color: 'var(--case-ink-muted)', borderColor: 'var(--case-border-muted)' }}
+                  className="px-2 py-1.5 rounded-[2px] border bg-[var(--case-panel-2)] font-mono text-[10px]"
+                >
+                  ASIO no se carga ni sondea drivers automáticamente al abrir esta ventana para evitar bloqueos o diálogos modales del driver. Web Audio / AudioWorklet sigue activo; pulsá &ldquo;Enumerar Dispositivos ASIO&rdquo; cuando quieras detectar drivers instalados.
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {onEnumerateNativeDevices && (
@@ -878,19 +1023,14 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
                       type="button"
                       data-testid="native-enumerate-btn"
                       disabled={nativeBusy}
-                      onClick={async () => {
-                        setNativeBusy(true);
-                        try {
-                          const list = await onEnumerateNativeDevices(nativeBackendPref);
-                          setNativeDevices(list);
-                          setNativeActionMsg(`Enumerados ${list.length} dispositivo(s) nativos.`);
-                        } finally {
-                          setNativeBusy(false);
-                        }
-                      }}
+                      onClick={() => void handleExplicitEnumerateNative()}
                       className="case-drawn-btn px-2 py-1 text-[10px] font-mono cursor-pointer disabled:opacity-50"
                     >
-                      Re-enumerar Nativos
+                      {nativeEnumerating
+                        ? 'Enumerando...'
+                        : hasEnumeratedNative
+                          ? 'Re-enumerar Dispositivos ASIO'
+                          : 'Enumerar Dispositivos ASIO'}
                     </button>
                   )}
                   {onConfigureNativeBackend && (
@@ -899,6 +1039,8 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
                       data-testid="native-apply-btn"
                       disabled={nativeBusy || isTransportBusy}
                       onClick={async () => {
+                        if (nativeActionInFlightRef.current || enumerateInFlightRef.current) return;
+                        nativeActionInFlightRef.current = true;
                         setNativeBusy(true);
                         setNativeActionMsg(null);
                         setDiagLogStatus(null);
@@ -937,6 +1079,7 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
                             sampleRateHz: resolveSessionSampleRate(diagnostics.audioEngine.projectSampleRate),
                             preferredBufferFrames: nativeBufferFrames,
                           });
+                          if (!mountedRef.current) return;
                           if (res.status.diagnosticLogPath) {
                             setDiagLogPath(res.status.diagnosticLogPath);
                           }
@@ -958,6 +1101,7 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
                             setNativeActionMsg(errMsg);
                           }
                         } catch (err) {
+                          if (!mountedRef.current) return;
                           const errMsg =
                             err instanceof Error ? err.message : 'Excepción iniciando el backend nativo.';
                           setPreviousNativeConfig(prevSnapshot);
@@ -968,7 +1112,10 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
                           });
                           setNativeActionMsg(errMsg);
                         } finally {
-                          setNativeBusy(false);
+                          nativeActionInFlightRef.current = false;
+                          if (mountedRef.current) {
+                            setNativeBusy(false);
+                          }
                         }
                       }}
                       className="case-drawn-btn-accent px-2.5 py-1 text-[10px] font-mono font-bold cursor-pointer disabled:opacity-50"
@@ -982,18 +1129,35 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
                       data-testid="native-stop-btn"
                       disabled={nativeBusy || isTransportBusy}
                       onClick={async () => {
+                        if (nativeActionInFlightRef.current || enumerateInFlightRef.current) return;
+                        nativeActionInFlightRef.current = true;
                         setNativeBusy(true);
                         try {
                           await onStopNativeBackend();
+                          if (!mountedRef.current) return;
                           setNativeErrorDetails(null);
                           setNativeActionMsg('Stream nativo detenido; Web Audio fallback restaurado.');
                         } finally {
-                          setNativeBusy(false);
+                          nativeActionInFlightRef.current = false;
+                          if (mountedRef.current) {
+                            setNativeBusy(false);
+                          }
                         }
                       }}
                       className="case-drawn-btn px-2 py-1 text-[10px] font-mono cursor-pointer disabled:opacity-50"
                     >
                       Detener Nativo
+                    </button>
+                  )}
+                  {backendArch?.nativeBridgeDetected && (
+                    <button
+                      type="button"
+                      data-testid="native-control-panel-btn"
+                      disabled={nativeBusy}
+                      onClick={() => void handleOpenAsioControlPanel()}
+                      className="case-drawn-btn px-2 py-1 text-[10px] font-mono cursor-pointer disabled:opacity-50"
+                    >
+                      Panel de Control ASIO
                     </button>
                   )}
                   {onRecoverNativeBackend && (
@@ -1002,9 +1166,12 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
                       data-testid="native-recover-btn"
                       disabled={nativeBusy}
                       onClick={async () => {
+                        if (nativeActionInFlightRef.current || enumerateInFlightRef.current) return;
+                        nativeActionInFlightRef.current = true;
                         setNativeBusy(true);
                         try {
                           const res = await onRecoverNativeBackend();
+                          if (!mountedRef.current) return;
                           if (res.status.diagnosticLogPath) {
                             setDiagLogPath(res.status.diagnosticLogPath);
                           }
@@ -1024,6 +1191,7 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
                             setNativeActionMsg(errMsg);
                           }
                         } catch (err) {
+                          if (!mountedRef.current) return;
                           const errMsg =
                             err instanceof Error ? err.message : 'Excepción al recuperar el dispositivo nativo.';
                           setNativeErrorDetails({
@@ -1033,7 +1201,10 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
                           });
                           setNativeActionMsg(errMsg);
                         } finally {
-                          setNativeBusy(false);
+                          nativeActionInFlightRef.current = false;
+                          if (mountedRef.current) {
+                            setNativeBusy(false);
+                          }
                         }
                       }}
                       className="case-drawn-btn px-2 py-1 text-[10px] font-mono cursor-pointer disabled:opacity-50"

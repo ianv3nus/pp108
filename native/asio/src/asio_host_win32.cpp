@@ -1409,14 +1409,16 @@ class Win32CwAsioHost final : public IAsioHost {
     std::vector<AsioDriverDescriptor> out;
     std::string failReason;
     std::vector<std::string> dialogs;
+    auto timedOutFlag = std::make_shared<std::atomic<bool>>(false);
     const bool ok = runOnStaWithTimeout<std::vector<AsioDriverDescriptor>>(
         "enumerateDrivers",
         "",
         15000,
-        [this]() { return enumerateDriversOnSta(); },
+        [this, timedOutFlag]() { return enumerateDriversOnSta(timedOutFlag.get()); },
         out,
         failReason,
-        dialogs);
+        dialogs,
+        timedOutFlag);
     if (!ok) {
       diagLogger_.log("ERROR", "enumerateDrivers", "aborted/timed-out: " + failReason);
       setErrorState("error", failReason, "enumerate", "TIMEOUT_OR_BUSY", dialogs);
@@ -1544,6 +1546,15 @@ class Win32CwAsioHost final : public IAsioHost {
 
   AsioOperationResult openControlPanel() override {
     AsioOperationResult res;
+    if (!staStarted_.load(std::memory_order_acquire) ||
+        !hasDriverInstance_.load(std::memory_order_acquire)) {
+      res.ok = false;
+      res.errorStage = "controlPanel";
+      res.errorCode = "NO_ACTIVE_DRIVER";
+      res.error = "No hay ningún driver ASIO activo.";
+      res.status = buildStatusSnapshot();
+      return res;
+    }
     std::string failReason;
     std::vector<std::string> dialogs;
     const std::string activeName = getActiveDeviceNameCopy();
@@ -2114,7 +2125,8 @@ class Win32CwAsioHost final : public IAsioHost {
     lastDetectedDialogs_ = dialogs;
   }
 
-  std::vector<AsioDriverDescriptor> enumerateDriversOnSta() {
+  std::vector<AsioDriverDescriptor> enumerateDriversOnSta(
+      const std::atomic<bool>* cancelIfTimedOut = nullptr) {
     std::vector<AsioDriverDescriptor> out;
     int enumRc = 0;
     const auto regEntries = scanCwAsioRegistry(&diagLogger_, &enumRc);
@@ -2124,6 +2136,13 @@ class Win32CwAsioHost final : public IAsioHost {
     }
 
     for (std::size_t i = 0; i < regEntries.size(); ++i) {
+      if (cancelIfTimedOut && cancelIfTimedOut->load(std::memory_order_acquire)) {
+        diagLogger_.log(
+            "WARN",
+            "enumerate",
+            "Stopping driver probe loop after caller timeout at index=" + std::to_string(i));
+        break;
+      }
       const auto& e = regEntries[i];
       AsioDriverDescriptor desc;
       desc.id = e.clsidString;
@@ -2189,6 +2208,13 @@ class Win32CwAsioHost final : public IAsioHost {
             (futRc == ASE_OK || futRc == ASE_SUCCESS) ? "INFO" : "WARN",
             "probe-future",
             "kcwASIOsetInstanceName rc=" + cwAsioErrorName(futRc));
+      }
+
+      if (cancelIfTimedOut && cancelIfTimedOut->load(std::memory_order_acquire)) {
+        diagLogger_.log("WARN", "probe-aborted-after-timeout", "skipping init() for driver=\"" + e.description + "\"");
+        cwASIOunload(probe);
+        watch.stop();
+        break;
       }
 
       HWND sysHwnd = getSysHwnd();
@@ -2567,6 +2593,7 @@ class Win32CwAsioHost final : public IAsioHost {
     }
 
     driver_ = drv;
+    hasDriverInstance_.store(true, std::memory_order_release);
 
     if (!drv->lpVtbl->createBuffers) {
       stopAndDisposeDriverOnSta();
@@ -2844,6 +2871,7 @@ class Win32CwAsioHost final : public IAsioHost {
       watch.stop();
       diagLogger_.log("INFO", "unload", "cwASIOunload completed dialogs=" + std::to_string(stopDialogs.size()));
       driver_ = nullptr;
+      hasDriverInstance_.store(false, std::memory_order_release);
     }
     bufferInfos_.clear();
     activeBufferFrames_ = 0;
@@ -2920,6 +2948,7 @@ class Win32CwAsioHost final : public IAsioHost {
 
   // Driver state (mutated only on STA thread; cwASIOload/cwASIOunload strictly on staThread_)
   cwASIODriver* driver_ = nullptr;
+  std::atomic<bool> hasDriverInstance_{false};
   cwASIOCallbacks callbacks_{};
   std::vector<cwASIOBufferInfo> bufferInfos_;
   std::uint32_t totalInputChannels_ = 0;
