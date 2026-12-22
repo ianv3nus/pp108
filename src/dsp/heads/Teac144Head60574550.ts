@@ -506,6 +506,22 @@ export class Teac144PlaybackHeadStage {
     this.updateDynamicHeadGeometry(1.0, this.nominalSpeedMetersPerSec, 0, true, 0);
   }
 
+  public isGeometryUnchanged(
+    headEngagement: number,
+    minVelocityMetersPerSec: number,
+    maxVelocityMetersPerSec: number,
+    spacingLossSeverity = 0,
+    azimuthLossDb = 0
+  ): boolean {
+    return (
+      headEngagement === this.lastRawEngagement &&
+      spacingLossSeverity === this.lastRawSpacing &&
+      azimuthLossDb === this.lastRawAzimuth &&
+      minVelocityMetersPerSec > this.lastVelLo &&
+      maxVelocityMetersPerSec < this.lastVelHi
+    );
+  }
+
   public updateDynamicHeadGeometry(
     headEngagement: number,
     velocityMetersPerSec: number,

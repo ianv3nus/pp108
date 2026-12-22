@@ -188,6 +188,10 @@ export class SparseTapeMedium {
   private readonly chunks: Array<Map<number, Float32Array>>;
   private readonly lastReadChunkId: Int32Array;
   private readonly lastReadChunkRef: Array<Float32Array | null>;
+  private readonly lastWriteChunkId: Int32Array;
+  private readonly lastWriteChunkRef: Array<Float32Array | null>;
+  private readonly lastVersionChunkId: Int32Array;
+  private readonly lastVersionCount: Float64Array;
   private readonly dirtyMaps: Array<Map<number, DirtyTapeChunkRange>>;
   private readonly lastDirtyChunkId: Int32Array;
   private readonly lastDirtyEntry: Array<DirtyTapeChunkRange | null>;
@@ -212,6 +216,12 @@ export class SparseTapeMedium {
     this.lastReadChunkId = new Int32Array(this.trackCount);
     this.lastReadChunkId.fill(-1);
     this.lastReadChunkRef = new Array<Float32Array | null>(this.trackCount).fill(null);
+    this.lastWriteChunkId = new Int32Array(this.trackCount);
+    this.lastWriteChunkId.fill(-1);
+    this.lastWriteChunkRef = new Array<Float32Array | null>(this.trackCount).fill(null);
+    this.lastVersionChunkId = new Int32Array(this.trackCount);
+    this.lastVersionChunkId.fill(-1);
+    this.lastVersionCount = new Float64Array(this.trackCount);
     this.dirtyMaps = Array.from(
       { length: this.trackCount },
       () => new Map<number, DirtyTapeChunkRange>()
@@ -237,12 +247,29 @@ export class SparseTapeMedium {
 
   public getChunkVersion(trackIndex: number, chunkId: number): number {
     if (trackIndex < 0 || trackIndex >= this.trackCount) return 0;
+    if (this.lastVersionChunkId[trackIndex] === chunkId) {
+      return this.lastVersionCount[trackIndex];
+    }
     return this.chunkVersions[trackIndex].get(chunkId) ?? 0;
   }
 
   private bumpChunkVersion(trackIndex: number, chunkId: number): void {
+    const cachedId = this.lastVersionChunkId[trackIndex];
+    if (cachedId === chunkId) {
+      this.lastVersionCount[trackIndex] += 1;
+      return;
+    }
     const vMap = this.chunkVersions[trackIndex];
-    vMap.set(chunkId, (vMap.get(chunkId) ?? 0) + 1);
+    if (cachedId >= 0) {
+      vMap.set(cachedId, this.lastVersionCount[trackIndex]);
+    }
+    const next = (vMap.get(chunkId) ?? 0) + 1;
+    this.lastVersionChunkId[trackIndex] = chunkId;
+    this.lastVersionCount[trackIndex] = next;
+  }
+
+  public hasTrackChunks(trackIndex: number): boolean {
+    return trackIndex >= 0 && trackIndex < this.trackCount && this.chunks[trackIndex].size > 0;
   }
 
   public setDirtyTrackingPaused(paused: boolean): void {
@@ -375,6 +402,92 @@ export class SparseTapeMedium {
     return chunk[sampleIndex - chunkId * TAPE_CHUNK_SAMPLES];
   }
 
+  /**
+   * Zero-allocation fast path for cubic interpolation reads (sm1, s0, s1, s2).
+   * When all 4 samples fall inside the same chunk (99.998% of samples), performs
+   * a single cached chunk lookup and bounds check instead of 4 readSample() calls.
+   * Returns true if any of the 4 samples may be non-zero, false if the track is empty
+   * or the chunk containing all 4 samples is unallocated.
+   */
+  public readCubicWindow(trackIndex: number, idx0: number, out: Float64Array): boolean {
+    if (trackIndex < 0 || trackIndex >= this.trackCount || this.chunks[trackIndex].size === 0) {
+      out[0] = 0;
+      out[1] = 0;
+      out[2] = 0;
+      out[3] = 0;
+      return false;
+    }
+    const total = this.totalSamplesPerTrack;
+    if (idx0 >= 1 && idx0 + 2 < total) {
+      const chunkId = Math.floor(idx0 / TAPE_CHUNK_SAMPLES);
+      const offset = idx0 - chunkId * TAPE_CHUNK_SAMPLES;
+      if (offset >= 1 && offset + 2 < TAPE_CHUNK_SAMPLES) {
+        let chunk: Float32Array | null;
+        if (this.lastReadChunkId[trackIndex] === chunkId) {
+          chunk = this.lastReadChunkRef[trackIndex];
+        } else {
+          chunk = this.chunks[trackIndex].get(chunkId) ?? null;
+          this.lastReadChunkId[trackIndex] = chunkId;
+          this.lastReadChunkRef[trackIndex] = chunk;
+        }
+        if (!chunk) {
+          out[0] = 0;
+          out[1] = 0;
+          out[2] = 0;
+          out[3] = 0;
+          return false;
+        }
+        out[0] = chunk[offset - 1];
+        out[1] = chunk[offset];
+        out[2] = chunk[offset + 1];
+        out[3] = chunk[offset + 2];
+        return true;
+      }
+    }
+    out[0] = this.readSample(trackIndex, idx0 > 0 ? idx0 - 1 : 0);
+    out[1] = this.readSample(trackIndex, idx0);
+    out[2] = this.readSample(trackIndex, idx0 + 1);
+    out[3] = this.readSample(trackIndex, idx0 + 2);
+    return true;
+  }
+
+  /**
+   * Zero-allocation fast path for linear interpolation reads (s0, s1).
+   */
+  public readLinearPair(trackIndex: number, idx0: number, out: Float64Array): boolean {
+    if (trackIndex < 0 || trackIndex >= this.trackCount || this.chunks[trackIndex].size === 0) {
+      out[0] = 0;
+      out[1] = 0;
+      return false;
+    }
+    const total = this.totalSamplesPerTrack;
+    if (idx0 >= 0 && idx0 + 1 < total) {
+      const chunkId = Math.floor(idx0 / TAPE_CHUNK_SAMPLES);
+      const offset = idx0 - chunkId * TAPE_CHUNK_SAMPLES;
+      if (offset + 1 < TAPE_CHUNK_SAMPLES) {
+        let chunk: Float32Array | null;
+        if (this.lastReadChunkId[trackIndex] === chunkId) {
+          chunk = this.lastReadChunkRef[trackIndex];
+        } else {
+          chunk = this.chunks[trackIndex].get(chunkId) ?? null;
+          this.lastReadChunkId[trackIndex] = chunkId;
+          this.lastReadChunkRef[trackIndex] = chunk;
+        }
+        if (!chunk) {
+          out[0] = 0;
+          out[1] = 0;
+          return false;
+        }
+        out[0] = chunk[offset];
+        out[1] = chunk[offset + 1];
+        return true;
+      }
+    }
+    out[0] = this.readSample(trackIndex, idx0);
+    out[1] = this.readSample(trackIndex, idx0 + 1);
+    return true;
+  }
+
   public readBlock(
     trackIndex: number,
     startSample: number,
@@ -435,16 +548,25 @@ export class SparseTapeMedium {
       return;
     }
     const chunkId = Math.floor(sampleIndex / TAPE_CHUNK_SAMPLES);
-    let chunk = this.chunks[trackIndex].get(chunkId);
-    if (!chunk) {
-      if (value === 0) return;
-      chunk = this.acquireZeroedChunk();
-      this.chunks[trackIndex].set(chunkId, chunk);
-      this.lastReadChunkId[trackIndex] = chunkId;
-      this.lastReadChunkRef[trackIndex] = chunk;
+    let chunk: Float32Array | null;
+    if (this.lastWriteChunkId[trackIndex] === chunkId && this.lastWriteChunkRef[trackIndex] !== null) {
+      chunk = this.lastWriteChunkRef[trackIndex];
+    } else {
+      const found = this.chunks[trackIndex].get(chunkId) ?? null;
+      if (!found) {
+        if (value === 0) return;
+        chunk = this.acquireZeroedChunk();
+        this.chunks[trackIndex].set(chunkId, chunk);
+        this.lastReadChunkId[trackIndex] = chunkId;
+        this.lastReadChunkRef[trackIndex] = chunk;
+      } else {
+        chunk = found;
+      }
+      this.lastWriteChunkId[trackIndex] = chunkId;
+      this.lastWriteChunkRef[trackIndex] = chunk;
     }
     const offsetInChunk = sampleIndex - chunkId * TAPE_CHUNK_SAMPLES;
-    chunk[offsetInChunk] = value;
+    chunk![offsetInChunk] = value;
     this.trackRevisions[trackIndex] += 1;
     this.bumpChunkVersion(trackIndex, chunkId);
     this.recordDirtyRange(trackIndex, chunkId, offsetInChunk, 1, false);
@@ -577,8 +699,15 @@ export class SparseTapeMedium {
       const chunkId = Math.floor(cur / TAPE_CHUNK_SAMPLES);
       const offset = cur - chunkId * TAPE_CHUNK_SAMPLES;
       const sliceLen = Math.min(s1 - cur, TAPE_CHUNK_SAMPLES - offset);
-      const chunk = map.get(chunkId);
+      const chunk =
+        this.lastReadChunkId[trackIndex] === chunkId
+          ? this.lastReadChunkRef[trackIndex]
+          : (map.get(chunkId) ?? null);
       if (!chunk) {
+        if (this.lastReadChunkId[trackIndex] !== chunkId) {
+          this.lastReadChunkId[trackIndex] = chunkId;
+          this.lastReadChunkRef[trackIndex] = null;
+        }
         cur += sliceLen;
         continue;
       }
@@ -588,6 +717,10 @@ export class SparseTapeMedium {
           if (this.lastReadChunkId[trackIndex] === chunkId) {
             this.lastReadChunkId[trackIndex] = -1;
             this.lastReadChunkRef[trackIndex] = null;
+          }
+          if (this.lastWriteChunkId[trackIndex] === chunkId) {
+            this.lastWriteChunkId[trackIndex] = -1;
+            this.lastWriteChunkRef[trackIndex] = null;
           }
           modified = true;
           this.bumpChunkVersion(trackIndex, chunkId);
@@ -628,6 +761,10 @@ export class SparseTapeMedium {
       this.chunks[t].clear();
       this.lastReadChunkId[t] = -1;
       this.lastReadChunkRef[t] = null;
+      this.lastWriteChunkId[t] = -1;
+      this.lastWriteChunkRef[t] = null;
+      this.lastVersionChunkId[t] = -1;
+      this.lastVersionCount[t] = 0;
       if (hadChunks) {
         this.trackRevisions[t] += 1;
       }
@@ -667,6 +804,14 @@ export class SparseTapeMedium {
         }
         if (!hasSignal) {
           map.delete(chunkId);
+          if (this.lastReadChunkId[t] === chunkId) {
+            this.lastReadChunkId[t] = -1;
+            this.lastReadChunkRef[t] = null;
+          }
+          if (this.lastWriteChunkId[t] === chunkId) {
+            this.lastWriteChunkId[t] = -1;
+            this.lastWriteChunkRef[t] = null;
+          }
           this.bumpChunkVersion(t, chunkId);
           removed += 1;
           trackModified = true;

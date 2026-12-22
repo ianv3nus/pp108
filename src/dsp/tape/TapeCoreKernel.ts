@@ -922,6 +922,21 @@ export class Tascam244DspKernel {
   private readonly monShadowSampleFlagBuf = new Uint8Array(MAX_SCRATCH_SAMPLES);
   private readonly busOverloadLBuf = new Uint8Array(MAX_SCRATCH_SAMPLES);
   private readonly busOverloadRBuf = new Uint8Array(MAX_SCRATCH_SAMPLES);
+  private readonly cubicWinScratch = new Float64Array(4);
+  private readonly blkPosBuf = new Float64Array(MAX_SCRATCH_SAMPLES);
+  private readonly blkVelBuf = new Float64Array(MAX_SCRATCH_SAMPLES);
+  private readonly blkIdx0Buf = new Int32Array(MAX_SCRATCH_SAMPLES);
+  private readonly blkEraseIdxBuf = new Int32Array(MAX_SCRATCH_SAMPLES);
+  private readonly blkPlayTrack0 = new Float64Array(MAX_SCRATCH_SAMPLES);
+  private readonly blkPlayTrack1 = new Float64Array(MAX_SCRATCH_SAMPLES);
+  private readonly blkPlayTrack2 = new Float64Array(MAX_SCRATCH_SAMPLES);
+  private readonly blkPlayTrack3 = new Float64Array(MAX_SCRATCH_SAMPLES);
+  private readonly blkPlayTracks: [Float64Array, Float64Array, Float64Array, Float64Array] = [
+    this.blkPlayTrack0,
+    this.blkPlayTrack1,
+    this.blkPlayTrack2,
+    this.blkPlayTrack3,
+  ];
   private readonly lastRecordSampleIdx: [number, number, number, number] = [-1, -1, -1, -1];
   private readonly lastRecordSampleVal: [number, number, number, number] = [0, 0, 0, 0];
   private recordCompensationSamples = 0;
@@ -3809,290 +3824,470 @@ export class Tascam244DspKernel {
       hasTrackRecBusFeed
     );
 
+    // Steady-state block-hoisted playback fast path: preserves exact sample order
+    // (transport step -> tape read -> crosstalk -> head -> tapeStage -> Dolby B decode)
+    // while running filters and Dolby B in tight register-local block loops.
+    const blockStartState = this.transport.getState();
+    const blockIsRecording = blockStartState === 'RECORD';
+    const blockLoopCfg = this.transport.getLoopConfig();
+    const activeNomSpeed = this.transport.getActiveNominalSpeedMetersPerSec();
+    const maxBlockTravelMeters = count * dtPerSample * activeNomSpeed * 2.5;
+    const blockStartPos = this.transport.getPositionMeters();
+    const useBlockPlayFastPath =
+      count > 0 &&
+      !isFostex &&
+      !hasAutomationLanes &&
+      !useCoupler &&
+      !hasDefects &&
+      this.loopCrossfadeRemaining === 0 &&
+      !this.offlineTapeReadMuted &&
+      !hasAnyTapePlaybackInserts &&
+      !hasAnySourceSends &&
+      nrOverride === 'machine-default' &&
+      !useDbx &&
+      !useDolbyC &&
+      (blockStartState === 'PLAY' || blockIsRecording) &&
+      this.tape.totalSamplesPerTrack < 2_000_000_000 &&
+      blockStartPos + maxBlockTravelMeters < this.transport.getTotalLengthMeters() &&
+      (!blockLoopCfg.enabled ||
+        blockLoopCfg.outMeters === null ||
+        blockStartPos + maxBlockTravelMeters < blockLoopCfg.outMeters) &&
+      Boolean(teac144PlaybackHeads);
+
+    const bpRec0 = blockIsRecording && this.effectiveRecActive[0];
+    const bpRec1 = blockIsRecording && this.effectiveRecActive[1];
+    const bpRec2 = blockIsRecording && this.effectiveRecActive[2];
+    const bpRec3 = blockIsRecording && this.effectiveRecActive[3];
+    const bpT0 = this.blkPlayTrack0;
+    const bpT1 = this.blkPlayTrack1;
+    const bpT2 = this.blkPlayTrack2;
+    const bpT3 = this.blkPlayTrack3;
+
+    if (useBlockPlayFastPath) {
+      const sr = this.sampleRate;
+      const invReadSpeedTimesSr = sr / effectiveReadSpeed;
+      const invNominalSpeedTimesSr = sr / nominalSpeed;
+      const hasChunks0 = !bpRec0 && this.tape.hasTrackChunks(0);
+      const hasChunks1 = !bpRec1 && this.tape.hasTrackChunks(1);
+      const hasChunks2 = !bpRec2 && this.tape.hasTrackChunks(2);
+      const hasChunks3 = !bpRec3 && this.tape.hasTrackChunks(3);
+      const cw = this.cubicWinScratch;
+      const xtBuf = this.crosstalkBuf;
+      const xtLin = this.crosstalkLin;
+      const posBuf = this.blkPosBuf;
+      const velBuf = this.blkVelBuf;
+      const idxBuf = this.blkIdx0Buf;
+      const eraseBuf = this.blkEraseIdxBuf;
+      let minVel = Infinity;
+      let maxVel = -Infinity;
+
+      for (let i = 0; i < count; i++) {
+        this.transport.stepMotionSample(dtPerSample, snap);
+        const posM = snap.positionMeters;
+        const vel = snap.linearVelocityMetersPerSec;
+        posBuf[i] = posM;
+        velBuf[i] = vel;
+        if (vel < minVel) minVel = vel;
+        if (vel > maxVel) maxVel = vel;
+
+        const exactSamplePos = posM * invReadSpeedTimesSr;
+        const idx0 = Math.floor(exactSamplePos);
+        const frac = exactSamplePos - idx0;
+        idxBuf[i] = idx0;
+        eraseBuf[i] = Math.floor((posM + eraseLeadMeters) * invNominalSpeedTimesSr);
+
+        let r0 = 0;
+        let r1 = 0;
+        let r2 = 0;
+        let r3 = 0;
+        if (useCubicInterp) {
+          const t2 = frac * frac;
+          const t3 = t2 * frac;
+          if (hasChunks0 && this.tape.readCubicWindow(0, idx0, cw)) {
+            const sm1 = cw[0], s0 = cw[1], s1 = cw[2], s2 = cw[3];
+            r0 = 0.5 * (2 * s0 + (-sm1 + s1) * frac + (2 * sm1 - 5 * s0 + 4 * s1 - s2) * t2 + (-sm1 + 3 * s0 - 3 * s1 + s2) * t3);
+          }
+          if (hasChunks1 && this.tape.readCubicWindow(1, idx0, cw)) {
+            const sm1 = cw[0], s0 = cw[1], s1 = cw[2], s2 = cw[3];
+            r1 = 0.5 * (2 * s0 + (-sm1 + s1) * frac + (2 * sm1 - 5 * s0 + 4 * s1 - s2) * t2 + (-sm1 + 3 * s0 - 3 * s1 + s2) * t3);
+          }
+          if (hasChunks2 && this.tape.readCubicWindow(2, idx0, cw)) {
+            const sm1 = cw[0], s0 = cw[1], s1 = cw[2], s2 = cw[3];
+            r2 = 0.5 * (2 * s0 + (-sm1 + s1) * frac + (2 * sm1 - 5 * s0 + 4 * s1 - s2) * t2 + (-sm1 + 3 * s0 - 3 * s1 + s2) * t3);
+          }
+          if (hasChunks3 && this.tape.readCubicWindow(3, idx0, cw)) {
+            const sm1 = cw[0], s0 = cw[1], s1 = cw[2], s2 = cw[3];
+            r3 = 0.5 * (2 * s0 + (-sm1 + s1) * frac + (2 * sm1 - 5 * s0 + 4 * s1 - s2) * t2 + (-sm1 + 3 * s0 - 3 * s1 + s2) * t3);
+          }
+        } else {
+          if (hasChunks0 && this.tape.readLinearPair(0, idx0, cw)) {
+            r0 = cw[0] + (cw[1] - cw[0]) * frac;
+          }
+          if (hasChunks1 && this.tape.readLinearPair(1, idx0, cw)) {
+            r1 = cw[0] + (cw[1] - cw[0]) * frac;
+          }
+          if (hasChunks2 && this.tape.readLinearPair(2, idx0, cw)) {
+            r2 = cw[0] + (cw[1] - cw[0]) * frac;
+          }
+          if (hasChunks3 && this.tape.readLinearPair(3, idx0, cw)) {
+            r3 = cw[0] + (cw[1] - cw[0]) * frac;
+          }
+        }
+
+        if (r0 !== 0 || r1 !== 0 || r2 !== 0 || r3 !== 0) {
+          applyTrackCrosstalk(r0, r1, r2, r3, xtBuf, xtLin);
+          bpT0[i] = xtBuf[0];
+          bpT1[i] = xtBuf[1];
+          bpT2[i] = xtBuf[2];
+          bpT3[i] = xtBuf[3];
+        } else {
+          bpT0[i] = 0;
+          bpT1[i] = 0;
+          bpT2[i] = 0;
+          bpT3[i] = 0;
+        }
+      }
+
+      const heads = teac144PlaybackHeads!;
+      const dolbyDecs = useDolbyB ? this.dolbyDecoders : null;
+      for (let ch = 0; ch < 4; ch++) {
+        const recActive = ch === 0 ? bpRec0 : ch === 1 ? bpRec1 : ch === 2 ? bpRec2 : bpRec3;
+        if (recActive) continue;
+        const buf = this.blkPlayTracks[ch];
+        const head = heads[ch];
+        if (head.isGeometryUnchanged(1.0, minVel, maxVel, 0, 0)) {
+          head.processPlaybackBlock(buf, count);
+        } else {
+          for (let i = 0; i < count; i++) {
+            head.updateDynamicHeadGeometry(1.0, velBuf[i], 0, false, 0);
+            buf[i] = head.processPlaybackSample(buf[i]);
+          }
+        }
+        tapeStages[ch].processPlaybackBlockInPlace(buf, count);
+        if (dolbyDecs) {
+          dolbyDecs[ch].processBlockInPlace(buf, count);
+        }
+      }
+      snap.state = blockStartState;
+      snap.headEngagement = 1.0;
+    }
+
     for (let i = 0; i < count; i++) {
       // Clear only active routing accumulators before within-sample source emissions
       this.routingEngine.beginSampleFrame();
 
-      this.transport.stepMotionSample(dtPerSample, snap);
-      const wrapOutMeters = this.transport.consumeLoopWrapOutMeters();
-      if (wrapOutMeters !== null) {
-        const loopCfg = this.transport.getLoopConfig();
-        const spanMeters =
-          loopCfg.inMeters !== null && loopCfg.outMeters !== null
-            ? Math.max(1e-5, loopCfg.outMeters - loopCfg.inMeters)
-            : 1;
-        const maxSafeXfade = Math.max(
-          8,
-          Math.floor(((spanMeters / effectiveReadSpeed) * this.sampleRate) / 3)
-        );
-        this.loopCrossfadeTotalSamples = Math.min(
-          Math.max(32, Math.round(this.sampleRate * 0.0025)),
-          maxSafeXfade
-        );
-        this.loopCrossfadeRemaining = this.loopCrossfadeTotalSamples;
-        this.loopCrossfadeOutExactSample = (wrapOutMeters / effectiveReadSpeed) * this.sampleRate;
-      }
+      let isRecording: boolean;
+      let anyTrackRecording: boolean;
+      let idx0: number;
+      let eraseSampleIdx: number;
 
-      const isMovingAudio =
-        snap.state === 'PLAY' ||
-        snap.state === 'RECORD' ||
-        snap.state === 'STARTING' ||
-        snap.state === 'SETTLING' ||
-        snap.state === 'DECELERATING' ||
-        snap.state === 'BRAKING';
-      const isRecording = snap.state === 'RECORD';
-      let anyTrackRecording = isRecording;
-      if (isFostex) {
-        anyTrackRecording = false;
-        for (let ch = 0; ch < 4; ch++) {
-          const st = this.fostexTrackRecStates[ch];
-          const active =
-            (snap.state === 'RECORD' && st !== 'safe') ||
-            (snap.state === 'PLAY' && st === 'record');
-          this.fostexTrackRecActive[ch] = active;
-          if (active) anyTrackRecording = true;
-        }
-      }
+      if (useBlockPlayFastPath) {
+        snap.positionMeters = this.blkPosBuf[i];
+        snap.linearVelocityMetersPerSec = this.blkVelBuf[i];
+        isRecording = blockIsRecording;
+        anyTrackRecording = blockIsRecording;
+        idx0 = this.blkIdx0Buf[i];
+        eraseSampleIdx = this.blkEraseIdxBuf[i];
 
-      const exactSamplePos = (snap.positionMeters / effectiveReadSpeed) * this.sampleRate;
-      const idx0 = Math.floor(exactSamplePos);
-      const frac = exactSamplePos - idx0;
-      const eraseSampleIdx = metersToSampleIndex(
-        snap.positionMeters + eraseLeadMeters,
-        this.sampleRate,
-        nominalSpeed
-      );
-
-      // 1. Playback from Magnetic Tape -> Defects -> Crosstalk -> Head -> Tape Stage -> Optional DBX / Dolby B / Dolby C Decoder
-      const headMoving = isMovingAudio && snap.headEngagement > 0.04;
-      const xfadeActive = this.loopCrossfadeRemaining > 0 && headMoving && !anyTrackRecording;
-      const xfadeElapsed = xfadeActive
-        ? this.loopCrossfadeTotalSamples - this.loopCrossfadeRemaining
-        : 0;
-      const xfadeAlpha = xfadeActive
-        ? 0.5 * (1 - Math.cos((Math.PI * (xfadeElapsed + 1)) / this.loopCrossfadeTotalSamples))
-        : 1;
-      if (this.offlineTapeReadMuted && this.offlineTapeReadGain > 0) {
-        this.offlineTapeReadGain = Math.max(0, this.offlineTapeReadGain - this.offlineMuteStepPerSample);
-      }
-      const tapeReadEnabled = !this.offlineTapeReadMuted || this.offlineTapeReadGain > 1e-6;
-      const tapeReadGain = this.offlineTapeReadMuted ? this.offlineTapeReadGain : 1.0;
-      let anyRawTape = false;
-      for (let ch = 0; ch < 4; ch++) {
-        const trackRecActive = isFostex
-          ? this.fostexTrackRecActive[ch]
-          : isRecording && this.effectiveRecActive[ch];
-        // In 2-head deck, armed recording track cannot reproduce off-tape simultaneously
-        if (headMoving && !trackRecActive && tapeReadEnabled) {
-          let interp: number;
-          if (useCoupler) {
-            interp = this.headCoupler.readCoupledTrackSample(
-              this.tape,
-              ch,
-              snap.positionMeters,
-              useCubicInterp
-            );
-          } else {
-            const s0 = this.tape.readSample(ch, idx0);
-            const s1 = this.tape.readSample(ch, idx0 + 1);
-            if (useCubicInterp) {
-              const sm1 = this.tape.readSample(ch, Math.max(0, idx0 - 1));
-              const s2 = this.tape.readSample(ch, idx0 + 2);
-              const t2 = frac * frac;
-              const t3 = t2 * frac;
-              interp =
-                0.5 *
-                (2 * s0 +
-                  (-sm1 + s1) * frac +
-                  (2 * sm1 - 5 * s0 + 4 * s1 - s2) * t2 +
-                  (-sm1 + 3 * s0 - 3 * s1 + s2) * t3);
-            } else {
-              interp = s0 + (s1 - s0) * frac;
-            }
-          }
-          if (xfadeActive) {
-            const outExact = this.loopCrossfadeOutExactSample + xfadeElapsed;
-            let outTail: number;
-            if (useCoupler) {
-              const outMeters = (outExact * effectiveReadSpeed) / this.sampleRate;
-              outTail = this.headCoupler.readCoupledTrackSample(
-                this.tape,
-                ch,
-                outMeters,
-                false
-              );
-            } else {
-              const oIdx = Math.floor(outExact);
-              const oFrac = outExact - oIdx;
-              const o0 = this.tape.readSample(ch, oIdx);
-              const o1 = this.tape.readSample(ch, oIdx + 1);
-              outTail = o0 + (o1 - o0) * oFrac;
-            }
-            interp = outTail * (1 - xfadeAlpha) + interp * xfadeAlpha;
-          }
-          const couplerSpacingLoss = useCoupler ? this.headCoupler.getSpacingLossSeverity(ch) : 0;
-          const couplerAzimuthDb = useCoupler ? this.headCoupler.getAzimuthLossDb(ch) : 0;
-          if (hasDefects) {
-            const def = evaluateTapeDefectsAtPosition(
-              this.defects,
-              snap.positionMeters,
-              (ch + 1) as 1 | 2 | 3 | 4,
-              this.defectScratch
-            );
-            this.rawTapeBuf[ch] = interp * def.amplitudeGain + def.transientThump;
-            const totalSpacing = Math.min(1, def.spacingLossSeverity + couplerSpacingLoss);
-            const totalAzimuth = def.azimuthLossDb + couplerAzimuthDb;
-            if (teac144PlaybackHeads) {
-              teac144PlaybackHeads[ch].updateDynamicHeadGeometry(
-                snap.headEngagement,
-                snap.linearVelocityMetersPerSec,
-                totalSpacing,
-                false,
-                totalAzimuth
-              );
-            } else if (tascam244PlaybackHeads) {
-              tascam244PlaybackHeads[ch].updateDynamicHeadGeometry(
-                snap.headEngagement,
-                snap.linearVelocityMetersPerSec,
-                totalSpacing,
-                false,
-                totalAzimuth
-              );
-            } else if (fostex250PlaybackHeads) {
-              fostex250PlaybackHeads[ch].updateDynamicHeadGeometry(
-                snap.headEngagement,
-                snap.linearVelocityMetersPerSec,
-                totalSpacing,
-                false,
-                totalAzimuth
-              );
-            } else if (headStages) {
-              headStages[ch].updateDynamicHeadGeometry(
-                snap.headEngagement,
-                snap.linearVelocityMetersPerSec,
-                totalSpacing,
-                false,
-                totalAzimuth
-              );
-            }
-          } else {
-            this.rawTapeBuf[ch] = interp;
-            if (teac144PlaybackHeads) {
-              teac144PlaybackHeads[ch].updateDynamicHeadGeometry(
-                snap.headEngagement,
-                snap.linearVelocityMetersPerSec,
-                couplerSpacingLoss,
-                false,
-                couplerAzimuthDb
-              );
-            } else if (tascam244PlaybackHeads) {
-              tascam244PlaybackHeads[ch].updateDynamicHeadGeometry(
-                snap.headEngagement,
-                snap.linearVelocityMetersPerSec,
-                couplerSpacingLoss,
-                false,
-                couplerAzimuthDb
-              );
-            } else if (fostex250PlaybackHeads) {
-              fostex250PlaybackHeads[ch].updateDynamicHeadGeometry(
-                snap.headEngagement,
-                snap.linearVelocityMetersPerSec,
-                couplerSpacingLoss,
-                false,
-                couplerAzimuthDb
-              );
-            } else if (headStages) {
-              headStages[ch].updateDynamicHeadGeometry(
-                snap.headEngagement,
-                snap.linearVelocityMetersPerSec,
-                couplerSpacingLoss,
-                false,
-                couplerAzimuthDb
-              );
-            }
-          }
-          anyRawTape = true;
-        } else {
-          this.rawTapeBuf[ch] = 0;
-        }
-      }
-      if (this.loopCrossfadeRemaining > 0) {
-        this.loopCrossfadeRemaining =
-          headMoving && !anyTrackRecording ? this.loopCrossfadeRemaining - 1 : 0;
-      }
-
-      if (anyRawTape) {
-        applyTrackCrosstalk(
-          this.rawTapeBuf[0],
-          this.rawTapeBuf[1],
-          this.rawTapeBuf[2],
-          this.rawTapeBuf[3],
-          this.crosstalkBuf,
-          this.crosstalkLin
-        );
-      } else {
-        this.crosstalkBuf[0] = 0;
-        this.crosstalkBuf[1] = 0;
-        this.crosstalkBuf[2] = 0;
-        this.crosstalkBuf[3] = 0;
-      }
-
-      for (let ch = 0; ch < 4; ch++) {
-        const trackRecActive = isFostex
-          ? this.fostexTrackRecActive[ch]
-          : isRecording && this.effectiveRecActive[ch];
-        if (headMoving && !trackRecActive && tapeReadEnabled) {
-          const headOut = teac144PlaybackHeads
-            ? teac144PlaybackHeads[ch].processPlaybackSample(this.crosstalkBuf[ch])
-            : tascam244PlaybackHeads
-            ? tascam244PlaybackHeads[ch].processPlaybackSample(this.crosstalkBuf[ch])
-            : fostex250PlaybackHeads
-            ? fostex250PlaybackHeads[ch].processPlaybackSample(this.crosstalkBuf[ch])
-            : headStages
-            ? headStages[ch].processPlaybackSample(this.crosstalkBuf[ch])
-            : this.crosstalkBuf[ch];
-          const tapeAmpOut = tapeStages[ch].processPlaybackSample(headOut, true);
-          const dbxActiveTrack =
-            ch === 0
-              ? useDbxTrack0
-              : ch === 1
-              ? useDbxTrack1
-              : ch === 2
-              ? useDbxTrack2
-              : useDbxTrack3;
-          let decoded: number;
-          if (nrOverride === 'bypass') {
-            decoded = tapeAmpOut;
-          } else if (nrOverride === 'dbx-type-ii') {
-            decoded = this.dbxDecoders ? this.dbxDecoders[ch].processSample(tapeAmpOut) : tapeAmpOut;
-          } else if (nrOverride === 'dolby-c') {
-            decoded = this.dolbyCDecoders ? this.dolbyCDecoders[ch].processSample(tapeAmpOut) : tapeAmpOut;
-          } else if (nrOverride === 'dolby-b') {
-            decoded = this.dolbyDecoders ? this.dolbyDecoders[ch].processSample(tapeAmpOut) : tapeAmpOut;
-          } else {
-            decoded =
-              dbxActiveTrack && this.dbxDecoders
-                ? this.dbxDecoders[ch].processSample(tapeAmpOut)
-                : useDolbyC && this.dolbyCDecoders
-                ? this.dolbyCDecoders[ch].processSample(tapeAmpOut)
-                : useDolbyB && this.dolbyDecoders
-                ? this.dolbyDecoders[ch].processSample(tapeAmpOut)
-                : tapeAmpOut;
-          }
-          const tapeInserted =
-            (hasAnyTapePlaybackInserts
-              ? this.routingEngine.processTapePlaybackInsert(ch, decoded)
-              : decoded) * tapeReadGain;
-          this.reproTrackBuf[ch] = tapeInserted;
-          if (hasAnySourceSends) {
-            this.routingEngine.emitIndexedSourceSignal(SOURCE_IDX_TAPE_BASE + ch, tapeInserted, tapeInserted, 'mono');
-          }
-        } else {
-          this.reproTrackBuf[ch] = 0;
-        }
+        this.reproTrackBuf[0] = bpRec0 ? 0 : bpT0[i];
+        this.reproTrackBuf[1] = bpRec1 ? 0 : bpT1[i];
+        this.reproTrackBuf[2] = bpRec2 ? 0 : bpT2[i];
+        this.reproTrackBuf[3] = bpRec3 ? 0 : bpT3[i];
 
         if (hasTrackOutputs) {
-          ctx.trackOutputs![ch][i] = this.reproTrackBuf[ch] * internalToAudioScale;
+          ctx.trackOutputs![0][i] = this.reproTrackBuf[0] * internalToAudioScale;
+          ctx.trackOutputs![1][i] = this.reproTrackBuf[1] * internalToAudioScale;
+          ctx.trackOutputs![2][i] = this.reproTrackBuf[2] * internalToAudioScale;
+          ctx.trackOutputs![3][i] = this.reproTrackBuf[3] * internalToAudioScale;
+        }
+      } else {
+        this.transport.stepMotionSample(dtPerSample, snap);
+        const wrapOutMeters = this.transport.consumeLoopWrapOutMeters();
+        if (wrapOutMeters !== null) {
+          const loopCfg = this.transport.getLoopConfig();
+          const spanMeters =
+            loopCfg.inMeters !== null && loopCfg.outMeters !== null
+              ? Math.max(1e-5, loopCfg.outMeters - loopCfg.inMeters)
+              : 1;
+          const maxSafeXfade = Math.max(
+            8,
+            Math.floor(((spanMeters / effectiveReadSpeed) * this.sampleRate) / 3)
+          );
+          this.loopCrossfadeTotalSamples = Math.min(
+            Math.max(32, Math.round(this.sampleRate * 0.0025)),
+            maxSafeXfade
+          );
+          this.loopCrossfadeRemaining = this.loopCrossfadeTotalSamples;
+          this.loopCrossfadeOutExactSample = (wrapOutMeters / effectiveReadSpeed) * this.sampleRate;
+        }
+
+        const isMovingAudio =
+          snap.state === 'PLAY' ||
+          snap.state === 'RECORD' ||
+          snap.state === 'STARTING' ||
+          snap.state === 'SETTLING' ||
+          snap.state === 'DECELERATING' ||
+          snap.state === 'BRAKING';
+        isRecording = snap.state === 'RECORD';
+        anyTrackRecording = isRecording;
+        if (isFostex) {
+          anyTrackRecording = false;
+          for (let ch = 0; ch < 4; ch++) {
+            const st = this.fostexTrackRecStates[ch];
+            const active =
+              (snap.state === 'RECORD' && st !== 'safe') ||
+              (snap.state === 'PLAY' && st === 'record');
+            this.fostexTrackRecActive[ch] = active;
+            if (active) anyTrackRecording = true;
+          }
+        }
+
+        const exactSamplePos = (snap.positionMeters / effectiveReadSpeed) * this.sampleRate;
+        idx0 = Math.floor(exactSamplePos);
+        const frac = exactSamplePos - idx0;
+        eraseSampleIdx = metersToSampleIndex(
+          snap.positionMeters + eraseLeadMeters,
+          this.sampleRate,
+          nominalSpeed
+        );
+
+        // 1. Playback from Magnetic Tape -> Defects -> Crosstalk -> Head -> Tape Stage -> Optional DBX / Dolby B / Dolby C Decoder
+        const headMoving = isMovingAudio && snap.headEngagement > 0.04;
+        const xfadeActive = this.loopCrossfadeRemaining > 0 && headMoving && !anyTrackRecording;
+        const xfadeElapsed = xfadeActive
+          ? this.loopCrossfadeTotalSamples - this.loopCrossfadeRemaining
+          : 0;
+        const xfadeAlpha = xfadeActive
+          ? 0.5 * (1 - Math.cos((Math.PI * (xfadeElapsed + 1)) / this.loopCrossfadeTotalSamples))
+          : 1;
+        if (this.offlineTapeReadMuted && this.offlineTapeReadGain > 0) {
+          this.offlineTapeReadGain = Math.max(0, this.offlineTapeReadGain - this.offlineMuteStepPerSample);
+        }
+        const tapeReadEnabled = !this.offlineTapeReadMuted || this.offlineTapeReadGain > 1e-6;
+        const tapeReadGain = this.offlineTapeReadMuted ? this.offlineTapeReadGain : 1.0;
+        let anyRawTape = false;
+        const cw = this.cubicWinScratch;
+        for (let ch = 0; ch < 4; ch++) {
+          const trackRecActive = isFostex
+            ? this.fostexTrackRecActive[ch]
+            : isRecording && this.effectiveRecActive[ch];
+          // In 2-head deck, armed recording track cannot reproduce off-tape simultaneously
+          if (headMoving && !trackRecActive && tapeReadEnabled) {
+            let interp: number;
+            if (useCoupler) {
+              interp = this.headCoupler.readCoupledTrackSample(
+                this.tape,
+                ch,
+                snap.positionMeters,
+                useCubicInterp
+              );
+            } else if (useCubicInterp) {
+              if (this.tape.readCubicWindow(ch, idx0, cw)) {
+                const sm1 = cw[0], s0 = cw[1], s1 = cw[2], s2 = cw[3];
+                const t2 = frac * frac;
+                const t3 = t2 * frac;
+                interp =
+                  0.5 *
+                  (2 * s0 +
+                    (-sm1 + s1) * frac +
+                    (2 * sm1 - 5 * s0 + 4 * s1 - s2) * t2 +
+                    (-sm1 + 3 * s0 - 3 * s1 + s2) * t3);
+              } else {
+                interp = 0;
+              }
+            } else if (this.tape.readLinearPair(ch, idx0, cw)) {
+              interp = cw[0] + (cw[1] - cw[0]) * frac;
+            } else {
+              interp = 0;
+            }
+            if (xfadeActive) {
+              const outExact = this.loopCrossfadeOutExactSample + xfadeElapsed;
+              let outTail: number;
+              if (useCoupler) {
+                const outMeters = (outExact * effectiveReadSpeed) / this.sampleRate;
+                outTail = this.headCoupler.readCoupledTrackSample(
+                  this.tape,
+                  ch,
+                  outMeters,
+                  false
+                );
+              } else {
+                const oIdx = Math.floor(outExact);
+                const oFrac = outExact - oIdx;
+                if (this.tape.readLinearPair(ch, oIdx, cw)) {
+                  outTail = cw[0] + (cw[1] - cw[0]) * oFrac;
+                } else {
+                  outTail = 0;
+                }
+              }
+              interp = outTail * (1 - xfadeAlpha) + interp * xfadeAlpha;
+            }
+            const couplerSpacingLoss = useCoupler ? this.headCoupler.getSpacingLossSeverity(ch) : 0;
+            const couplerAzimuthDb = useCoupler ? this.headCoupler.getAzimuthLossDb(ch) : 0;
+            if (hasDefects) {
+              const def = evaluateTapeDefectsAtPosition(
+                this.defects,
+                snap.positionMeters,
+                (ch + 1) as 1 | 2 | 3 | 4,
+                this.defectScratch
+              );
+              const val = interp * def.amplitudeGain + def.transientThump;
+              this.rawTapeBuf[ch] = val;
+              if (val !== 0) anyRawTape = true;
+              const totalSpacing = Math.min(1, def.spacingLossSeverity + couplerSpacingLoss);
+              const totalAzimuth = def.azimuthLossDb + couplerAzimuthDb;
+              if (teac144PlaybackHeads) {
+                teac144PlaybackHeads[ch].updateDynamicHeadGeometry(
+                  snap.headEngagement,
+                  snap.linearVelocityMetersPerSec,
+                  totalSpacing,
+                  false,
+                  totalAzimuth
+                );
+              } else if (tascam244PlaybackHeads) {
+                tascam244PlaybackHeads[ch].updateDynamicHeadGeometry(
+                  snap.headEngagement,
+                  snap.linearVelocityMetersPerSec,
+                  totalSpacing,
+                  false,
+                  totalAzimuth
+                );
+              } else if (fostex250PlaybackHeads) {
+                fostex250PlaybackHeads[ch].updateDynamicHeadGeometry(
+                  snap.headEngagement,
+                  snap.linearVelocityMetersPerSec,
+                  totalSpacing,
+                  false,
+                  totalAzimuth
+                );
+              } else if (headStages) {
+                headStages[ch].updateDynamicHeadGeometry(
+                  snap.headEngagement,
+                  snap.linearVelocityMetersPerSec,
+                  totalSpacing,
+                  false,
+                  totalAzimuth
+                );
+              }
+            } else {
+              this.rawTapeBuf[ch] = interp;
+              if (interp !== 0) anyRawTape = true;
+              if (teac144PlaybackHeads) {
+                teac144PlaybackHeads[ch].updateDynamicHeadGeometry(
+                  snap.headEngagement,
+                  snap.linearVelocityMetersPerSec,
+                  couplerSpacingLoss,
+                  false,
+                  couplerAzimuthDb
+                );
+              } else if (tascam244PlaybackHeads) {
+                tascam244PlaybackHeads[ch].updateDynamicHeadGeometry(
+                  snap.headEngagement,
+                  snap.linearVelocityMetersPerSec,
+                  couplerSpacingLoss,
+                  false,
+                  couplerAzimuthDb
+                );
+              } else if (fostex250PlaybackHeads) {
+                fostex250PlaybackHeads[ch].updateDynamicHeadGeometry(
+                  snap.headEngagement,
+                  snap.linearVelocityMetersPerSec,
+                  couplerSpacingLoss,
+                  false,
+                  couplerAzimuthDb
+                );
+              } else if (headStages) {
+                headStages[ch].updateDynamicHeadGeometry(
+                  snap.headEngagement,
+                  snap.linearVelocityMetersPerSec,
+                  couplerSpacingLoss,
+                  false,
+                  couplerAzimuthDb
+                );
+              }
+            }
+          } else {
+            this.rawTapeBuf[ch] = 0;
+          }
+        }
+        if (this.loopCrossfadeRemaining > 0) {
+          this.loopCrossfadeRemaining =
+            headMoving && !anyTrackRecording ? this.loopCrossfadeRemaining - 1 : 0;
+        }
+
+        if (anyRawTape) {
+          applyTrackCrosstalk(
+            this.rawTapeBuf[0],
+            this.rawTapeBuf[1],
+            this.rawTapeBuf[2],
+            this.rawTapeBuf[3],
+            this.crosstalkBuf,
+            this.crosstalkLin
+          );
+        } else {
+          this.crosstalkBuf[0] = 0;
+          this.crosstalkBuf[1] = 0;
+          this.crosstalkBuf[2] = 0;
+          this.crosstalkBuf[3] = 0;
+        }
+
+        for (let ch = 0; ch < 4; ch++) {
+          const trackRecActive = isFostex
+            ? this.fostexTrackRecActive[ch]
+            : isRecording && this.effectiveRecActive[ch];
+          if (headMoving && !trackRecActive && tapeReadEnabled) {
+            const headOut = teac144PlaybackHeads
+              ? teac144PlaybackHeads[ch].processPlaybackSample(this.crosstalkBuf[ch])
+              : tascam244PlaybackHeads
+              ? tascam244PlaybackHeads[ch].processPlaybackSample(this.crosstalkBuf[ch])
+              : fostex250PlaybackHeads
+              ? fostex250PlaybackHeads[ch].processPlaybackSample(this.crosstalkBuf[ch])
+              : headStages
+              ? headStages[ch].processPlaybackSample(this.crosstalkBuf[ch])
+              : this.crosstalkBuf[ch];
+            const tapeAmpOut = tapeStages[ch].processPlaybackSample(headOut, true);
+            const dbxActiveTrack =
+              ch === 0
+                ? useDbxTrack0
+                : ch === 1
+                ? useDbxTrack1
+                : ch === 2
+                ? useDbxTrack2
+                : useDbxTrack3;
+            let decoded: number;
+            if (nrOverride === 'bypass') {
+              decoded = tapeAmpOut;
+            } else if (nrOverride === 'dbx-type-ii') {
+              decoded = this.dbxDecoders ? this.dbxDecoders[ch].processSample(tapeAmpOut) : tapeAmpOut;
+            } else if (nrOverride === 'dolby-c') {
+              decoded = this.dolbyCDecoders ? this.dolbyCDecoders[ch].processSample(tapeAmpOut) : tapeAmpOut;
+            } else if (nrOverride === 'dolby-b') {
+              decoded = this.dolbyDecoders ? this.dolbyDecoders[ch].processSample(tapeAmpOut) : tapeAmpOut;
+            } else {
+              decoded =
+                dbxActiveTrack && this.dbxDecoders
+                  ? this.dbxDecoders[ch].processSample(tapeAmpOut)
+                  : useDolbyC && this.dolbyCDecoders
+                  ? this.dolbyCDecoders[ch].processSample(tapeAmpOut)
+                  : useDolbyB && this.dolbyDecoders
+                  ? this.dolbyDecoders[ch].processSample(tapeAmpOut)
+                  : tapeAmpOut;
+            }
+            const tapeInserted =
+              (hasAnyTapePlaybackInserts
+                ? this.routingEngine.processTapePlaybackInsert(ch, decoded)
+                : decoded) * tapeReadGain;
+            this.reproTrackBuf[ch] = tapeInserted;
+            if (hasAnySourceSends) {
+              this.routingEngine.emitIndexedSourceSignal(SOURCE_IDX_TAPE_BASE + ch, tapeInserted, tapeInserted, 'mono');
+            }
+          } else {
+            this.reproTrackBuf[ch] = 0;
+          }
+
+          if (hasTrackOutputs) {
+            ctx.trackOutputs![ch][i] = this.reproTrackBuf[ch] * internalToAudioScale;
+          }
         }
       }
 

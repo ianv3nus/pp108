@@ -178,6 +178,10 @@ export class DolbyBEncoder {
   }
 
   public processSample(input: number): number {
+    if (input === 0 && this.env === 0 && this.zf === 0 && this.zs === 0 && this.zDet === 0) {
+      this.lastSlidingHz = this.minSlidingHz;
+      return 0;
+    }
     const fSlide = computeSlidingCutoffHz(
       this.env,
       this.sampleRate,
@@ -357,6 +361,10 @@ export class DolbyBDecoder {
   }
 
   public processSample(tapeSample: number): number {
+    if (tapeSample === 0 && this.env === 0 && this.zf === 0 && this.zs === 0 && this.zDet === 0) {
+      this.lastSlidingHz = this.minSlidingHz;
+      return 0;
+    }
     const fSlide = computeSlidingCutoffHz(
       this.env,
       this.sampleRate,
@@ -397,5 +405,85 @@ export class DolbyBDecoder {
     this.env += (rect - this.env) * coeff;
 
     return decoded;
+  }
+
+  public processBlockInPlace(buffer: Float64Array | Float32Array, count: number, offset = 0): void {
+    const end = offset + count;
+    if (count <= 0) return;
+
+    const sampleRate = this.sampleRate;
+    const minSlidingHz = this.minSlidingHz;
+    const maxF = this.maxSlidingHz < 0.45 * sampleRate ? this.maxSlidingHz : 0.45 * sampleRate;
+    const invRefThreshold = this.invRefThreshold;
+    const kSide = this.kSide;
+    const bf0 = this.bf0;
+    const pf = this.pf;
+    const bd0 = this.bd0;
+    const pd = this.pd;
+    const attackCoeff = this.attackCoeff;
+    const releaseCoeff = this.releaseCoeff;
+    const piOverSr = TWO_PI_INV_SAMPLE_BASE / sampleRate;
+
+    let zf = this.zf;
+    let zs = this.zs;
+    let zDet = this.zDet;
+    let env = this.env;
+    let fSlide = this.lastSlidingHz;
+    let cachedSlideHz = this.cachedSlideHz;
+    let bs0 = this.cachedBs0;
+    let ps = this.cachedPs;
+    let invOnePlusG0 = 1 / (1 + kSide * bs0 * bf0);
+
+    for (let i = offset; i < end; i++) {
+      const tapeSample = buffer[i];
+      if (tapeSample === 0 && env === 0 && zf === 0 && zs === 0 && zDet === 0) {
+        fSlide = minSlidingHz;
+        continue;
+      }
+
+      if (env <= 0) {
+        fSlide = minSlidingHz;
+      } else {
+        const ratio = env * invRefThreshold;
+        const powRatio = ratio * Math.sqrt(Math.sqrt(ratio));
+        fSlide = minSlidingHz + (maxF - minSlidingHz) * (powRatio / (1 + powRatio));
+      }
+
+      if (cachedSlideHz < 0 || env > 0) {
+        const tol = 0.5 > cachedSlideHz * 0.001 ? 0.5 : cachedSlideHz * 0.001;
+        if (cachedSlideHz < 0 || Math.abs(fSlide - cachedSlideHz) > tol) {
+          const ks = Math.tan(piOverSr * fSlide);
+          bs0 = 1 / (1 + ks);
+          ps = (1 - ks) / (1 + ks);
+          cachedSlideHz = fSlide;
+          invOnePlusG0 = 1 / (1 + kSide * bs0 * bf0);
+        }
+      }
+
+      const sRest = kSide * (bs0 * zf + zs);
+      const decoded = (tapeSample - sRest) * invOnePlusG0;
+
+      const h1 = bf0 * decoded + zf;
+      const h2 = bs0 * h1 + zs;
+      zf = -bf0 * decoded + pf * h1;
+      zs = -bs0 * h1 + ps * h2;
+
+      const detHp = bd0 * tapeSample + zDet;
+      zDet = -bd0 * tapeSample + pd * detHp;
+      const rect = detHp < 0 ? -detHp : detHp;
+      const coeff = rect > env ? attackCoeff : releaseCoeff;
+      env += (rect - env) * coeff;
+
+      buffer[i] = decoded;
+    }
+
+    this.zf = zf;
+    this.zs = zs;
+    this.zDet = zDet;
+    this.env = env;
+    this.lastSlidingHz = fSlide;
+    this.cachedSlideHz = cachedSlideHz;
+    this.cachedBs0 = bs0;
+    this.cachedPs = ps;
   }
 }

@@ -316,7 +316,22 @@ class SabAudioPipeline {
       const std::uint32_t bf = blockFrames_.load(std::memory_order_relaxed);
       if (bf > 0 && captureRing_.availableRead() >= bf) return true;
     }
+    workerWaiting_.store(true, std::memory_order_seq_cst);
+    // Re-check after advertising waiting state (seq_cst pairs with RT callback load).
+    if (!running_.load(std::memory_order_acquire)) {
+      workerWaiting_.store(false, std::memory_order_relaxed);
+      return false;
+    }
+    if (isAttached()) {
+      const auto curSeq = static_cast<std::uint32_t>(ctrl_[kCaptureWriteSeq].load(std::memory_order_seq_cst));
+      const std::uint32_t bf = blockFrames_.load(std::memory_order_relaxed);
+      if (curSeq != lastSeenSeq || (bf > 0 && captureRing_.availableRead() >= bf)) {
+        workerWaiting_.store(false, std::memory_order_relaxed);
+        return true;
+      }
+    }
     const bool signaled = wakeSignal_.wait(timeoutMs);
+    workerWaiting_.store(false, std::memory_order_relaxed);
     if (!signaled && isAttached()) {
       const std::uint32_t bf = blockFrames_.load(std::memory_order_relaxed);
       if (bf > 0 && captureRing_.availableRead() >= bf) return true;
@@ -546,9 +561,11 @@ class SabAudioPipeline {
         lastOutSample_[ch] = outScratch_[ch][frames - 1];
       }
 
-      ctrl_[kCaptureWriteSeq].fetch_add(1, std::memory_order_release);
+      ctrl_[kCaptureWriteSeq].fetch_add(1, std::memory_order_seq_cst);
       ctrl_[kDuplexBlocksProcessed].fetch_add(1, std::memory_order_relaxed);
-      wakeSignal_.signalFromRt();
+      if (workerWaiting_.load(std::memory_order_seq_cst)) {
+        wakeSignal_.signalFromRt();
+      }
     } else {
       for (std::uint32_t ch = 0; ch < encCount; ++ch) {
         std::memset(outScratch_[ch].data(), 0, frames * sizeof(float));
@@ -631,6 +648,7 @@ class SabAudioPipeline {
   SpscPlanarRingView captureRing_{};
   SpscPlanarRingView renderRing_{};
   RtWakeSignal wakeSignal_{};
+  std::atomic<bool> workerWaiting_{false};
   RtMetrics metrics_{};
 
   std::atomic<std::uint32_t> localUnderruns_{0};

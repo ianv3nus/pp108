@@ -17,6 +17,7 @@ export class TapeCueMixer {
   private readonly gainCos = new Float64Array(MAX_CUE_TRACKS).fill(SQRT1_2);
   private readonly gainSin = new Float64Array(MAX_CUE_TRACKS).fill(SQRT1_2);
   private readonly outScratch = { cueL: 0, cueR: 0 };
+  private allSettled = true;
 
   constructor(sampleRate = 48000) {
     this.smoothCoeff = scaleExpAlphaFrom48k(0.015, sampleRate);
@@ -30,6 +31,11 @@ export class TapeCueMixer {
       this.smoothedGains[trackIndex] = this.gains[trackIndex];
       this.smoothedPans[trackIndex] = this.pans[trackIndex];
       this.recomputeTrack(trackIndex);
+    } else if (
+      this.smoothedGains[trackIndex] !== this.gains[trackIndex] ||
+      this.smoothedPans[trackIndex] !== this.pans[trackIndex]
+    ) {
+      this.allSettled = false;
     }
   }
 
@@ -42,6 +48,8 @@ export class TapeCueMixer {
   }
 
   private stepSmoothing(trackCount: number): void {
+    if (this.allSettled) return;
+    let anyUnsettled = false;
     for (let i = 0; i < trackCount; i++) {
       let dirty = false;
       if (this.smoothedGains[i] !== this.gains[i]) {
@@ -50,6 +58,7 @@ export class TapeCueMixer {
           this.smoothedGains[i] = this.gains[i];
         } else {
           this.smoothedGains[i] += diff * this.smoothCoeff;
+          anyUnsettled = true;
         }
         dirty = true;
       }
@@ -59,12 +68,18 @@ export class TapeCueMixer {
           this.smoothedPans[i] = this.pans[i];
         } else {
           this.smoothedPans[i] += diff * 0.015;
+          anyUnsettled = true;
         }
         dirty = true;
       }
       if (dirty) {
         this.recomputeTrack(i);
       }
+    }
+    if (!anyUnsettled && trackCount >= MAX_CUE_TRACKS) {
+      this.allSettled = true;
+    } else if (!anyUnsettled) {
+      this.allSettled = this.isSettled(MAX_CUE_TRACKS);
     }
   }
 

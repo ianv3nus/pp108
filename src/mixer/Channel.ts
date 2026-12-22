@@ -107,6 +107,7 @@ export class MixerChannel {
   private cachedAuxSin = Math.SQRT1_2;
   private cachedAux2Cos = Math.SQRT1_2;
   private cachedAux2Sin = Math.SQRT1_2;
+  private allSmoothersSettled = true;
 
   constructor(
     sampleRate: number,
@@ -324,6 +325,9 @@ export class MixerChannel {
       const aux2Angle = ((this.smoothedAux2Pan + 1) * Math.PI) / 4;
       this.cachedAux2Cos = Math.cos(aux2Angle);
       this.cachedAux2Sin = Math.sin(aux2Angle);
+      this.allSmoothersSettled = true;
+    } else {
+      this.allSmoothersSettled = this.isSettled();
     }
   }
 
@@ -343,15 +347,19 @@ export class MixerChannel {
   ): void {
     if (fader !== undefined) {
       this.state.fader = Math.max(0, Math.min(1, fader));
+      this.allSmoothersSettled = false;
     }
     if (pan !== undefined) {
       this.state.pan = Math.max(-1, Math.min(1, pan));
+      this.allSmoothersSettled = false;
     }
     if (auxGain !== undefined) {
       this.state.auxGain = Math.max(0, Math.min(1, auxGain));
+      this.allSmoothersSettled = false;
     }
     if (aux2Gain !== undefined) {
       this.state.aux2Gain = Math.max(0, Math.min(1, aux2Gain));
+      this.allSmoothersSettled = false;
     }
     if (
       eqLowGainDb !== undefined ||
@@ -409,15 +417,18 @@ export class MixerChannel {
     } else if (paramCode === 3) {
       // lineBGain
       this.state.lineBGain = Math.max(0, Math.min(1, value));
+      this.allSmoothersSettled = false;
     } else if (paramCode === 4) {
       // auxPan
       this.state.auxPan = Math.max(-1, Math.min(1, value));
+      this.allSmoothersSettled = false;
     } else if (paramCode === 5) {
       // auxMode (discrete switch)
       this.state.auxMode = value >= 1.5 ? 'post' : value >= 0.5 ? 'pre' : 'off';
     } else if (paramCode === 6) {
       // aux2Pan
       this.state.aux2Pan = Math.max(-1, Math.min(1, value));
+      this.allSmoothersSettled = false;
     } else if (paramCode === 7) {
       // aux2Mode (discrete switch)
       this.state.aux2Mode = value >= 1.5 ? 'post' : value >= 0.5 ? 'pre' : 'off';
@@ -502,13 +513,17 @@ export class MixerChannel {
         ? routingEngine!.processChannelPoint(chIdx, 0, rawInput)
         : rawInput;
 
-    const targetLineBGain = this.state.lineBGain ?? 0;
-    if (this.smoothedLineBGain !== targetLineBGain) {
-      const diff = targetLineBGain - this.smoothedLineBGain;
-      if (Math.abs(diff) < 1e-13) {
-        this.smoothedLineBGain = targetLineBGain;
-      } else {
-        this.smoothedLineBGain += diff * this.smoothCoeff;
+    let anySmootherPending = false;
+    if (!this.allSmoothersSettled) {
+      const targetLineBGain = this.state.lineBGain ?? 0;
+      if (this.smoothedLineBGain !== targetLineBGain) {
+        const diff = targetLineBGain - this.smoothedLineBGain;
+        if (Math.abs(diff) < 1e-13) {
+          this.smoothedLineBGain = targetLineBGain;
+        } else {
+          this.smoothedLineBGain += diff * this.smoothCoeff;
+          anySmootherPending = true;
+        }
       }
     }
 
@@ -553,71 +568,83 @@ export class MixerChannel {
         ? routingEngine!.processChannelPoint(chIdx, 4, postEqSig)
         : postEqSig;
 
-    if (this.smoothedFader !== this.state.fader) {
-      const diff = this.state.fader - this.smoothedFader;
-      if (Math.abs(diff) < 1e-13) {
-        this.smoothedFader = this.state.fader;
-      } else {
-        this.smoothedFader += diff * 0.015;
+    if (!this.allSmoothersSettled) {
+      if (this.smoothedFader !== this.state.fader) {
+        const diff = this.state.fader - this.smoothedFader;
+        if (Math.abs(diff) < 1e-13) {
+          this.smoothedFader = this.state.fader;
+        } else {
+          this.smoothedFader += diff * 0.015;
+          anySmootherPending = true;
+        }
+        this.cachedFaderGain =
+          this.smoothedFader <= 0.005 ? 0 : Math.pow(this.smoothedFader / 0.7, 1.8);
       }
-      this.cachedFaderGain =
-        this.smoothedFader <= 0.005 ? 0 : Math.pow(this.smoothedFader / 0.7, 1.8);
-    }
 
-    if (this.smoothedPan !== this.state.pan) {
-      const diff = this.state.pan - this.smoothedPan;
-      if (Math.abs(diff) < 1e-13) {
-        this.smoothedPan = this.state.pan;
-      } else {
-        this.smoothedPan += diff * 0.015;
+      if (this.smoothedPan !== this.state.pan) {
+        const diff = this.state.pan - this.smoothedPan;
+        if (Math.abs(diff) < 1e-13) {
+          this.smoothedPan = this.state.pan;
+        } else {
+          this.smoothedPan += diff * 0.015;
+          anySmootherPending = true;
+        }
+        const panAngle = ((this.smoothedPan + 1) * Math.PI) / 4;
+        this.cachedPanCos = Math.cos(panAngle);
+        this.cachedPanSin = Math.sin(panAngle);
       }
-      const panAngle = ((this.smoothedPan + 1) * Math.PI) / 4;
-      this.cachedPanCos = Math.cos(panAngle);
-      this.cachedPanSin = Math.sin(panAngle);
-    }
 
-    if (this.smoothedAuxGain !== this.state.auxGain) {
-      const diff = this.state.auxGain - this.smoothedAuxGain;
-      if (Math.abs(diff) < 1e-13) {
-        this.smoothedAuxGain = this.state.auxGain;
-      } else {
-        this.smoothedAuxGain += diff * 0.015;
+      if (this.smoothedAuxGain !== this.state.auxGain) {
+        const diff = this.state.auxGain - this.smoothedAuxGain;
+        if (Math.abs(diff) < 1e-13) {
+          this.smoothedAuxGain = this.state.auxGain;
+        } else {
+          this.smoothedAuxGain += diff * 0.015;
+          anySmootherPending = true;
+        }
       }
-    }
 
-    if (this.smoothedAuxPan !== this.state.auxPan) {
-      const diff = this.state.auxPan - this.smoothedAuxPan;
-      if (Math.abs(diff) < 1e-13) {
-        this.smoothedAuxPan = this.state.auxPan;
-      } else {
-        this.smoothedAuxPan += diff * 0.015;
+      if (this.smoothedAuxPan !== this.state.auxPan) {
+        const diff = this.state.auxPan - this.smoothedAuxPan;
+        if (Math.abs(diff) < 1e-13) {
+          this.smoothedAuxPan = this.state.auxPan;
+        } else {
+          this.smoothedAuxPan += diff * 0.015;
+          anySmootherPending = true;
+        }
+        const auxAngle = ((this.smoothedAuxPan + 1) * Math.PI) / 4;
+        this.cachedAuxCos = Math.cos(auxAngle);
+        this.cachedAuxSin = Math.sin(auxAngle);
       }
-      const auxAngle = ((this.smoothedAuxPan + 1) * Math.PI) / 4;
-      this.cachedAuxCos = Math.cos(auxAngle);
-      this.cachedAuxSin = Math.sin(auxAngle);
-    }
 
-    const targetAux2Gain = this.state.aux2Gain ?? 0;
-    if (this.smoothedAux2Gain !== targetAux2Gain) {
-      const diff = targetAux2Gain - this.smoothedAux2Gain;
-      if (Math.abs(diff) < 1e-13) {
-        this.smoothedAux2Gain = targetAux2Gain;
-      } else {
-        this.smoothedAux2Gain += diff * 0.015;
+      const targetAux2Gain = this.state.aux2Gain ?? 0;
+      if (this.smoothedAux2Gain !== targetAux2Gain) {
+        const diff = targetAux2Gain - this.smoothedAux2Gain;
+        if (Math.abs(diff) < 1e-13) {
+          this.smoothedAux2Gain = targetAux2Gain;
+        } else {
+          this.smoothedAux2Gain += diff * 0.015;
+          anySmootherPending = true;
+        }
       }
-    }
 
-    const targetAux2Pan = this.state.aux2Pan ?? 0;
-    if (this.smoothedAux2Pan !== targetAux2Pan) {
-      const diff = targetAux2Pan - this.smoothedAux2Pan;
-      if (Math.abs(diff) < 1e-13) {
-        this.smoothedAux2Pan = targetAux2Pan;
-      } else {
-        this.smoothedAux2Pan += diff * 0.015;
+      const targetAux2Pan = this.state.aux2Pan ?? 0;
+      if (this.smoothedAux2Pan !== targetAux2Pan) {
+        const diff = targetAux2Pan - this.smoothedAux2Pan;
+        if (Math.abs(diff) < 1e-13) {
+          this.smoothedAux2Pan = targetAux2Pan;
+        } else {
+          this.smoothedAux2Pan += diff * 0.015;
+          anySmootherPending = true;
+        }
+        const aux2Angle = ((this.smoothedAux2Pan + 1) * Math.PI) / 4;
+        this.cachedAux2Cos = Math.cos(aux2Angle);
+        this.cachedAux2Sin = Math.sin(aux2Angle);
       }
-      const aux2Angle = ((this.smoothedAux2Pan + 1) * Math.PI) / 4;
-      this.cachedAux2Cos = Math.cos(aux2Angle);
-      this.cachedAux2Sin = Math.sin(aux2Angle);
+
+      if (!anySmootherPending) {
+        this.allSmoothersSettled = true;
+      }
     }
 
     const faderGain = this.cachedFaderGain;

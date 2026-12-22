@@ -187,6 +187,16 @@ export class ChannelMeterAccumulator {
   }
 
   public processSample(internalSample: number, isClipping: boolean): void {
+    if (
+      internalSample === 0 &&
+      !isClipping &&
+      this.instSq === 0 &&
+      this.vuSq === 0 &&
+      this.peakHold === 0 &&
+      this.clipHoldSamples === 0
+    ) {
+      return;
+    }
     const absX = internalSample < 0 ? -internalSample : internalSample;
     const sq = internalSample * internalSample;
 

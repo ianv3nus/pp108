@@ -88,7 +88,8 @@ let timingWriteIdx = 0;
 let timingCount = 0;
 let timingMaxUs = 0;
 let processedBlocks = 0;
-let statsTimerCount = 0;
+let lastStatsPostMs = 0;
+const STATS_POST_INTERVAL_MS = 150;
 
 const waitSamples = new Float64Array(TIMING_WINDOW);
 const waitSortedScratch = new Float64Array(TIMING_WINDOW);
@@ -110,6 +111,7 @@ function resetWorkerStats(): void {
   timingCount = 0;
   timingMaxUs = 0;
   processedBlocks = 0;
+  lastStatsPostMs = 0;
   timingSamples.fill(0);
   waitWriteIdx = 0;
   waitCount = 0;
@@ -155,6 +157,7 @@ function buildWorkerStats(): AsioWorkerStats {
     sabCaptureWaitP99Us = wView[Math.min(waitCount - 1, Math.floor(waitCount * 0.99))];
   }
 
+  const dspBudgetUs = activeSampleRateHz > 0 ? (activeBlockFrames * 1e6) / activeSampleRateHz : 2666.7;
   const n = timingCount;
   if (n === 0) {
     return {
@@ -162,6 +165,9 @@ function buildWorkerStats(): AsioWorkerStats {
       dspP95Us: 0,
       dspP99Us: 0,
       dspMaxUs: 0,
+      dspWindowMaxUs: 0,
+      dspBudgetUs,
+      dspCpuLoadPercent: 0,
       dspJitterUs: 0,
       sabCaptureWaitAvgUs,
       sabCaptureWaitP99Us,
@@ -175,21 +181,28 @@ function buildWorkerStats(): AsioWorkerStats {
   let sum = 0;
   let mean = 0;
   let m2 = 0;
+  let windowMaxUs = 0;
   for (let i = 0; i < n; i++) {
     const v = timingSamples[i];
     sortedScratch[i] = v;
     sum += v;
+    if (v > windowMaxUs) windowMaxUs = v;
     const d = v - mean;
     mean += d / (i + 1);
     m2 += d * (v - mean);
   }
   const view = sortedScratch.subarray(0, n);
   view.sort();
+  const dspAvgUs = sum / n;
+  const dspCpuLoadPercent = dspBudgetUs > 0 ? (dspAvgUs / dspBudgetUs) * 100 : 0;
   return {
-    dspAvgUs: sum / n,
+    dspAvgUs,
     dspP95Us: view[Math.min(n - 1, Math.floor(n * 0.95))],
     dspP99Us: view[Math.min(n - 1, Math.floor(n * 0.99))],
     dspMaxUs: timingMaxUs,
+    dspWindowMaxUs: windowMaxUs,
+    dspBudgetUs,
+    dspCpuLoadPercent,
     dspJitterUs: n > 1 ? Math.sqrt(m2 / (n - 1)) : 0,
     sabCaptureWaitAvgUs,
     sabCaptureWaitP99Us,
@@ -313,9 +326,9 @@ function schedulePump(): void {
     drainPendingCaptureBlocks();
   }
 
-  statsTimerCount += 1;
-  if (statsTimerCount >= 50) {
-    statsTimerCount = 0;
+  const nowMs = performance.now();
+  if (nowMs - lastStatsPostMs >= STATS_POST_INTERVAL_MS) {
+    lastStatsPostMs = nowMs;
     postEvent({ type: 'stats', stats: buildWorkerStats() });
   }
 

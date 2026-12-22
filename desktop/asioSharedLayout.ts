@@ -45,6 +45,9 @@ export interface AsioWorkerStats {
   dspP95Us: number;
   dspP99Us: number;
   dspMaxUs: number;
+  dspWindowMaxUs: number;
+  dspBudgetUs: number;
+  dspCpuLoadPercent: number;
   dspJitterUs: number;
   sabCaptureWaitAvgUs: number;
   sabCaptureWaitP99Us: number;

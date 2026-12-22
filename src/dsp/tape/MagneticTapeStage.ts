@@ -52,6 +52,7 @@ export class MagneticTapeStage {
   private solScaleMinus = NOMINAL_0VU_INTERNAL;
   private baseNoiseAmp = 0;
   private modNoiseAmp = 0;
+  private playbackNoiseScratch = new Float64Array(256);
 
   constructor(sampleRate: number, stageConfig?: TapeStageHardwareConfig, trackIndex = 0) {
     this.sampleRate = sampleRate;
@@ -572,6 +573,39 @@ export class MagneticTapeStage {
     );
 
     return eqSignal + baseNoise + modNoise;
+  }
+
+  /**
+   * Bit-exact block version of processPlaybackSample() when tape is moving.
+   * Computes LCG base + modulation noise from the pre-filter signal into a pre-allocated
+   * scratch buffer, then runs contourFilter and playback70usFilter via register-local
+   * processBlockInPlace() loops before adding noise.
+   */
+  public processPlaybackBlockInPlace(buffer: Float64Array, count: number, offset = 0): void {
+    if (count <= 0) return;
+    if (this.playbackNoiseScratch.length < count) {
+      this.playbackNoiseScratch = new Float64Array(count);
+    }
+    const noiseBuf = this.playbackNoiseScratch;
+    const baseAmp = this.baseNoiseAmp;
+    const modAmp = this.modNoiseAmp;
+    let seed = this.noiseSeed;
+    for (let i = 0; i < count; i++) {
+      const raw = buffer[offset + i];
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const n1 = (seed / 0xffffffff) * 2 - 1;
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const n2 = (seed / 0xffffffff) * 2 - 1;
+      noiseBuf[i] = n1 * baseAmp + n2 * (raw < 0 ? -raw : raw) * modAmp;
+    }
+    this.noiseSeed = seed;
+
+    this.contourFilter.processBlockInPlace(buffer, count, offset);
+    this.playback70usFilter.processBlockInPlace(buffer, count, offset);
+
+    for (let i = 0; i < count; i++) {
+      buffer[offset + i] += noiseBuf[i];
+    }
   }
 
   public getSampleRate(): number {

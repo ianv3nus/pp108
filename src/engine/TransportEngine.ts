@@ -165,6 +165,10 @@ export class TransportEngine {
     return this.positionMeters;
   }
 
+  public getTotalLengthMeters(): number {
+    return this.totalLengthMeters;
+  }
+
   public getTapeSpeedIps(): 1.875 | 3.75 | 7.5 {
     return this.tapeSpeedIps;
   }
