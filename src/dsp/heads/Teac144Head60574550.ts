@@ -247,6 +247,10 @@ export class Teac144RecordHeadStage {
   private lastSpacingFactor = -1;
   private lastVelocity = -1;
   private lastCornerHz: number;
+  private lastRawEngagement = Number.NaN;
+  private lastRawSpacing = Number.NaN;
+  private lastVelLo = Number.NaN;
+  private lastVelHi = Number.NaN;
 
   constructor(sampleRate: number, params?: Teac144HeadStageParams) {
     this.sampleRate = Math.max(8000, sampleRate);
@@ -270,6 +274,16 @@ export class Teac144RecordHeadStage {
     spacingLossSeverity = 0,
     immediate = false
   ): void {
+    if (
+      !immediate &&
+      headEngagement === this.lastRawEngagement &&
+      spacingLossSeverity === this.lastRawSpacing &&
+      velocityMetersPerSec > this.lastVelLo &&
+      velocityMetersPerSec < this.lastVelHi
+    ) {
+      return;
+    }
+
     const v = Math.max(0.02, Math.abs(velocityMetersPerSec));
     const engagement = Math.max(0, Math.min(1.25, Number.isFinite(headEngagement) ? headEngagement : 1));
     const spacing = Math.max(0, Math.min(1, Number.isFinite(spacingLossSeverity) ? spacingLossSeverity : 0));
@@ -280,11 +294,29 @@ export class Teac144RecordHeadStage {
       Math.abs(v - this.lastVelocity) >= 0.002;
 
     if (!immediate && !geometryChanged) {
+      this.lastRawEngagement = headEngagement;
+      this.lastRawSpacing = spacingLossSeverity;
+      if (this.lastVelocity > 0.02) {
+        this.lastVelLo = Math.max(0.02, this.lastVelocity - 0.002);
+        this.lastVelHi = this.lastVelocity + 0.002;
+      } else {
+        this.lastVelLo = Number.NaN;
+        this.lastVelHi = Number.NaN;
+      }
       return;
     }
 
     this.lastSpacingFactor = spacingFactor;
     this.lastVelocity = v;
+    this.lastRawEngagement = headEngagement;
+    this.lastRawSpacing = spacingLossSeverity;
+    if (v > 0.02) {
+      this.lastVelLo = Math.max(0.02, v - 0.002);
+      this.lastVelHi = v + 0.002;
+    } else {
+      this.lastVelLo = Number.NaN;
+      this.lastVelHi = Number.NaN;
+    }
 
     const speedScale = Math.max(0.25, Math.min(2.0, v / this.nominalSpeedMetersPerSec));
     const contactPenalty = Math.max(0.08, Math.min(1.0, engagement * (1 - spacing * 0.75)));
@@ -421,6 +453,11 @@ export class Teac144PlaybackHeadStage {
   private lastAzimuthLossDb = -1;
   private lastEffectiveGapCutoffHz = 19180;
   private lastCoreCornerHz: number;
+  private lastRawEngagement = Number.NaN;
+  private lastRawSpacing = Number.NaN;
+  private lastRawAzimuth = Number.NaN;
+  private lastVelLo = Number.NaN;
+  private lastVelHi = Number.NaN;
 
   constructor(sampleRate: number, params?: Teac144HeadStageParams) {
     this.sampleRate = Math.max(8000, sampleRate);
@@ -476,6 +513,17 @@ export class Teac144PlaybackHeadStage {
     immediate = false,
     azimuthLossDb = 0
   ): void {
+    if (
+      !immediate &&
+      headEngagement === this.lastRawEngagement &&
+      spacingLossSeverity === this.lastRawSpacing &&
+      azimuthLossDb === this.lastRawAzimuth &&
+      velocityMetersPerSec > this.lastVelLo &&
+      velocityMetersPerSec < this.lastVelHi
+    ) {
+      return;
+    }
+
     const v = Math.max(0.02, Math.abs(velocityMetersPerSec));
     const engagement = Math.max(0, Math.min(1.25, Number.isFinite(headEngagement) ? headEngagement : 1));
     const spacing = Math.max(0, Math.min(1, Number.isFinite(spacingLossSeverity) ? spacingLossSeverity : 0));
@@ -488,12 +536,29 @@ export class Teac144PlaybackHeadStage {
     const azimuthChanged = Math.abs(totalAzimuthLoss - this.lastAzimuthLossDb) >= 0.01;
 
     if (!immediate && !geometryChanged && !azimuthChanged) {
+      this.lastRawEngagement = headEngagement;
+      this.lastRawSpacing = spacingLossSeverity;
+      this.lastRawAzimuth = azimuthLossDb;
+      if (this.lastVelocity > 0.02) {
+        this.lastVelLo = Math.max(0.02, this.lastVelocity - 0.002);
+        this.lastVelHi = this.lastVelocity + 0.002;
+      } else {
+        this.lastVelLo = Number.NaN;
+        this.lastVelHi = Number.NaN;
+      }
       return;
     }
 
     if (immediate || geometryChanged) {
       this.lastSpacingFactor = spacingFactor;
       this.lastVelocity = v;
+      if (v > 0.02) {
+        this.lastVelLo = Math.max(0.02, v - 0.002);
+        this.lastVelHi = v + 0.002;
+      } else {
+        this.lastVelLo = Number.NaN;
+        this.lastVelHi = Number.NaN;
+      }
 
       // -3 dB point of sinc(π g f / v) occurs at π g f / v ≈ 1.39156 => f_{-3dB} ≈ 0.443 * v / g
       const gapCutoffHz = (0.443 * v) / this.effectiveGapMeters;
@@ -531,6 +596,9 @@ export class Teac144PlaybackHeadStage {
       this.lastAzimuthLossDb = totalAzimuthLoss;
       this.azimuthTilt.setParameters('highshelf', 6500, 0.707, -totalAzimuthLoss, immediate);
     }
+    this.lastRawEngagement = headEngagement;
+    this.lastRawSpacing = spacingLossSeverity;
+    this.lastRawAzimuth = azimuthLossDb;
   }
 
   public getEffectiveGapCutoffHz(): number {

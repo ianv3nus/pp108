@@ -186,6 +186,8 @@ export class SparseTapeMedium {
   public readonly trackCount: number;
   public readonly sampleRate: number;
   private readonly chunks: Array<Map<number, Float32Array>>;
+  private readonly lastReadChunkId: Int32Array;
+  private readonly lastReadChunkRef: Array<Float32Array | null>;
   private readonly dirtyMaps: Array<Map<number, DirtyTapeChunkRange>>;
   private readonly lastDirtyChunkId: Int32Array;
   private readonly lastDirtyEntry: Array<DirtyTapeChunkRange | null>;
@@ -207,6 +209,9 @@ export class SparseTapeMedium {
     this.trackCount = Math.max(1, Math.min(MAX_SPARSE_TAPE_TRACKS, Math.floor(trackCount || 4)));
     this.sampleRate = Math.max(8000, Number.isFinite(sampleRate) ? sampleRate : 48000);
     this.chunks = Array.from({ length: this.trackCount }, () => new Map<number, Float32Array>());
+    this.lastReadChunkId = new Int32Array(this.trackCount);
+    this.lastReadChunkId.fill(-1);
+    this.lastReadChunkRef = new Array<Float32Array | null>(this.trackCount).fill(null);
     this.dirtyMaps = Array.from(
       { length: this.trackCount },
       () => new Map<number, DirtyTapeChunkRange>()
@@ -358,7 +363,14 @@ export class SparseTapeMedium {
       return 0;
     }
     const chunkId = Math.floor(sampleIndex / TAPE_CHUNK_SAMPLES);
-    const chunk = this.chunks[trackIndex].get(chunkId);
+    let chunk: Float32Array | null | undefined;
+    if (this.lastReadChunkId[trackIndex] === chunkId) {
+      chunk = this.lastReadChunkRef[trackIndex];
+    } else {
+      chunk = this.chunks[trackIndex].get(chunkId) ?? null;
+      this.lastReadChunkId[trackIndex] = chunkId;
+      this.lastReadChunkRef[trackIndex] = chunk;
+    }
     if (!chunk) return 0;
     return chunk[sampleIndex - chunkId * TAPE_CHUNK_SAMPLES];
   }
@@ -428,6 +440,8 @@ export class SparseTapeMedium {
       if (value === 0) return;
       chunk = this.acquireZeroedChunk();
       this.chunks[trackIndex].set(chunkId, chunk);
+      this.lastReadChunkId[trackIndex] = chunkId;
+      this.lastReadChunkRef[trackIndex] = chunk;
     }
     const offsetInChunk = sampleIndex - chunkId * TAPE_CHUNK_SAMPLES;
     chunk[offsetInChunk] = value;
@@ -491,6 +505,8 @@ export class SparseTapeMedium {
         }
         chunk = this.acquireZeroedChunk();
         map.set(chunkId, chunk);
+        this.lastReadChunkId[trackIndex] = chunkId;
+        this.lastReadChunkRef[trackIndex] = chunk;
       }
       chunk.set(source.subarray(srcPos, srcPos + sliceLen), offsetInChunk);
       modified = true;
@@ -534,6 +550,8 @@ export class SparseTapeMedium {
       for (let i = 0; i < TAPE_CHUNK_SAMPLES; i++) {
         if (data[i] !== 0) {
           map.set(chunkId, data);
+          this.lastReadChunkId[trackIndex] = chunkId;
+          this.lastReadChunkRef[trackIndex] = data;
           this.trackRevisions[trackIndex] += 1;
           this.bumpChunkVersion(trackIndex, chunkId);
           this.recordDirtyRange(trackIndex, chunkId, 0, TAPE_CHUNK_SAMPLES, false);
@@ -567,6 +585,10 @@ export class SparseTapeMedium {
       if (residualAttenuation === 0) {
         if (offset === 0 && sliceLen === TAPE_CHUNK_SAMPLES) {
           map.delete(chunkId);
+          if (this.lastReadChunkId[trackIndex] === chunkId) {
+            this.lastReadChunkId[trackIndex] = -1;
+            this.lastReadChunkRef[trackIndex] = null;
+          }
           modified = true;
           this.bumpChunkVersion(trackIndex, chunkId);
           this.recordDirtyRange(trackIndex, chunkId, 0, TAPE_CHUNK_SAMPLES, true);
@@ -604,6 +626,8 @@ export class SparseTapeMedium {
         }
       }
       this.chunks[t].clear();
+      this.lastReadChunkId[t] = -1;
+      this.lastReadChunkRef[t] = null;
       if (hadChunks) {
         this.trackRevisions[t] += 1;
       }
