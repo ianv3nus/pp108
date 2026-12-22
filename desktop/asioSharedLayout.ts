@@ -56,6 +56,8 @@ export interface AsioWorkerStats {
   captureSabStaleDrops: number;
   renderSabOverflowDrops: number;
   workerDeadlineMisses: number;
+  nativeWaitAvailable: boolean;
+  nativeWaitError: string | null;
 }
 
 export interface AsioWorkerInitData {
@@ -69,6 +71,7 @@ export interface AsioWorkerInitData {
   projectSampleRate: 44100 | 48000;
   blockFrames: number;
   addonPath: string | null;
+  requireNativeWait?: boolean;
 }
 
 export type AsioWorkerCommand =
@@ -80,7 +83,7 @@ export type AsioWorkerCommand =
   | { type: 'shutdown' };
 
 export type AsioWorkerEvent =
-  | { type: 'ready' }
+  | { type: 'ready'; nativeWaitAvailable: boolean; nativeWaitError: string | null }
   | { type: 'stopAck' }
   | { type: 'coreReset'; sampleRateHz: number; blockFrames: number }
   | { type: 'outbound'; message: unknown }

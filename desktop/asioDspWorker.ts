@@ -29,8 +29,12 @@ const outCh = initData.outputChannels;
 const cap = initData.capacityFrames;
 const mask = cap - 1;
 
-// Optional native wait hook (same process addon reference for OS-level SetEvent/eventfd wake)
+// Real ASIO mode requires native waitForCaptureBlock (SetEvent on Win32 / eventfd on Linux).
+// Only standalone software tests (addonPath === null && requireNativeWait === false) use the timed fallback.
+const requireNativeWait = initData.requireNativeWait ?? initData.addonPath !== null;
+const FALLBACK_POLL_INTERVAL_MS = 4;
 let nativeWaitForCapture: ((lastSeq: number, timeoutMs: number) => boolean) | null = null;
+let nativeWaitError: string | null = null;
 if (initData.addonPath) {
   try {
     const req = createRequire(__filename);
@@ -38,12 +42,19 @@ if (initData.addonPath) {
       waitForCaptureBlock?: (lastSeq: number, timeoutMs: number) => boolean;
     };
     if (typeof addon.waitForCaptureBlock === 'function') {
-      nativeWaitForCapture = addon.waitForCaptureBlock;
+      nativeWaitForCapture = addon.waitForCaptureBlock.bind(addon);
+    } else {
+      nativeWaitError = `Addon ASIO en ${initData.addonPath} no exporta waitForCaptureBlock().`;
     }
-  } catch {
-    nativeWaitForCapture = null;
+  } catch (err) {
+    nativeWaitError = `No se pudo cargar el addon ASIO en ${initData.addonPath}: ${
+      err instanceof Error ? err.message : String(err)
+    }`;
   }
+} else if (requireNativeWait) {
+  nativeWaitError = 'Falta addonPath para inicializar waitForCaptureBlock() en el worker ASIO.';
 }
+const nativeWaitAvailable = nativeWaitForCapture !== null;
 
 function postEvent(ev: AsioWorkerEvent): void {
   port!.postMessage(ev);
@@ -176,6 +187,8 @@ function buildWorkerStats(): AsioWorkerStats {
       captureSabStaleDrops: Atomics.load(ctrl, SAB_CTRL.CAPTURE_STALE_DROPS) >>> 0,
       renderSabOverflowDrops: Atomics.load(ctrl, SAB_CTRL.RENDER_OVERFLOW_DROPS) >>> 0,
       workerDeadlineMisses: Atomics.load(ctrl, SAB_CTRL.WORKER_DEADLINE_MISSES) >>> 0,
+      nativeWaitAvailable,
+      nativeWaitError,
     };
   }
   let sum = 0;
@@ -211,6 +224,8 @@ function buildWorkerStats(): AsioWorkerStats {
     captureSabStaleDrops: Atomics.load(ctrl, SAB_CTRL.CAPTURE_STALE_DROPS) >>> 0,
     renderSabOverflowDrops: Atomics.load(ctrl, SAB_CTRL.RENDER_OVERFLOW_DROPS) >>> 0,
     workerDeadlineMisses: Atomics.load(ctrl, SAB_CTRL.WORKER_DEADLINE_MISSES) >>> 0,
+    nativeWaitAvailable,
+    nativeWaitError,
   };
 }
 
@@ -327,6 +342,7 @@ function schedulePump(): void {
   backoffTimer = null;
   if (shuttingDown || !running) return;
   let drained = 0;
+  let fastTimeoutReturn = false;
   if (nativeWaitForCapture) {
     // Low-jitter OS wake driven by C++ RT callback (SetEvent on Win32 / eventfd on Linux).
     // 15 ms fallback timeout avoids 500 Hz idle OS wakeups when stopped; RT SetEvent still wakes immediately.
@@ -343,11 +359,17 @@ function schedulePump(): void {
       } else {
         consecutiveEmptyWakes += 1;
       }
+    } else if (waitUs < 1000) {
+      // Native wait returned false immediately (e.g. C++ running_ == false during stop/reset).
+      // Back off with a timed wait instead of spinning on setImmediate.
+      fastTimeoutReturn = true;
+      consecutiveEmptyWakes += 1;
     } else {
       consecutiveEmptyWakes = 0;
     }
   } else {
-    // Standalone / software-test fallback when native wait primitive is not attached.
+    // Standalone / software-test fallback only (never allowed in real ASIO mode).
+    // Strictly timed wait — never an unbounded setImmediate() busy-spin loop.
     drained = drainPendingCaptureBlocks();
   }
 
@@ -358,10 +380,12 @@ function schedulePump(): void {
   }
 
   if (running && !shuttingDown) {
-    // Anti-spin guard: if repeated wakeups occur with no full capture block available
-    // (e.g. driver buffer-size transition), yield briefly instead of spinning on setImmediate.
-    if (nativeWaitForCapture && drained === 0 && consecutiveEmptyWakes >= 3) {
-      backoffTimer = setTimeout(schedulePump, 1);
+    if (!nativeWaitForCapture) {
+      backoffTimer = setTimeout(schedulePump, FALLBACK_POLL_INTERVAL_MS);
+    } else if (fastTimeoutReturn || (drained === 0 && consecutiveEmptyWakes >= 3)) {
+      // Anti-spin guard: if native wait returned false immediately or repeated wakeups occur
+      // with no full capture block available, yield with a timed wait instead of setImmediate.
+      backoffTimer = setTimeout(schedulePump, fastTimeoutReturn ? FALLBACK_POLL_INTERVAL_MS : 1);
     } else {
       pollTimer = setImmediate(schedulePump);
     }
@@ -406,6 +430,16 @@ port.on('message', (cmd: AsioWorkerCommand) => {
       break;
     }
     case 'start': {
+      if (requireNativeWait && !nativeWaitAvailable) {
+        const message =
+          nativeWaitError ??
+          'waitForCaptureBlock() no está disponible en el worker ASIO; se bloquea el inicio para evitar busy-spin.';
+        running = false;
+        clearScheduledTimers();
+        postEvent({ type: 'error', message });
+        postEvent({ type: 'stats', stats: buildWorkerStats() });
+        break;
+      }
       if (!running) {
         running = true;
         consecutiveEmptyWakes = 0;
@@ -468,8 +502,17 @@ function warmupDisposableCore(): void {
   dummyCore.handleMessage({ type: 'dispose' });
 }
 
-// Warm up V8 JIT paths using a throwaway silent core before signaling ready.
-// Leaves the real `core` instance completely untouched and writes zero audio to renderSab.
-warmupDisposableCore();
+if (requireNativeWait && !nativeWaitAvailable) {
+  postEvent({
+    type: 'error',
+    message:
+      nativeWaitError ??
+      'waitForCaptureBlock() no está disponible en el worker ASIO; no se iniciará el bucle de procesamiento.',
+  });
+} else {
+  // Warm up V8 JIT paths using a throwaway silent core before signaling ready.
+  // Leaves the real `core` instance completely untouched and writes zero audio to renderSab.
+  warmupDisposableCore();
+}
 
-postEvent({ type: 'ready' });
+postEvent({ type: 'ready', nativeWaitAvailable, nativeWaitError });

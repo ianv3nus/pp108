@@ -273,6 +273,110 @@ void testLockFreeDuplexAndLoopback() {
   pipeline.detachSharedBuffers();
 }
 
+void testWaitProtocol() {
+  constexpr std::uint32_t kInCh = 2;
+  constexpr std::uint32_t kOutCh = 2;
+  constexpr std::uint32_t kCap = 1024;
+  constexpr std::uint32_t bs = 128;
+
+  std::vector<std::int32_t> ctrl(kSabCtrlInt32Count, 0);
+  std::vector<float> capBuf(kInCh * kCap, 0.0f);
+  std::vector<float> renBuf(kOutCh * kCap, 0.0f);
+
+  SabAudioPipeline pipeline;
+  assert(pipeline.attachSharedBuffers(
+      ctrl.data(), ctrl.size(),
+      capBuf.data(), capBuf.size(),
+      renBuf.data(), renBuf.size(),
+      kInCh, kOutCh, kCap));
+  pipeline.configureStream(48000, bs);
+  pipeline.resetCounters();
+  pipeline.setRunning(true);
+
+  // 1. Idle wait must actually sleep for timeoutMs and return false (no busy-spin).
+  {
+    const std::uint32_t lastSeq = pipeline.getCaptureWriteSeq();
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool woken = pipeline.waitForCaptureBlock(lastSeq, 25);
+    const double elapsedMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t0).count();
+    assert(!woken);
+    assert(elapsedMs >= 18.0);
+    std::printf("PASS: waitProtocol idle sleep (elapsed=%.2fms woken=%d)\n", elapsedMs, woken ? 1 : 0);
+  }
+
+  // 2. RT push must wake waiting worker immediately with zero lost wakeups across rapid bursts.
+  {
+    auto* ctrlAtom = reinterpret_cast<std::atomic<std::int32_t>*>(ctrl.data());
+    SpscPlanarRingView workerCap;
+    workerCap.bind(capBuf.data(), kInCh, kCap, &ctrlAtom[kCaptureWriteIdx], &ctrlAtom[kCaptureReadIdx]);
+
+    constexpr int kTotalBlocks = 200;
+    std::atomic<int> consumed{0};
+    std::atomic<int> timeouts{0};
+    std::thread worker([&]() {
+      std::array<float, bs> tmp0{}, tmp1{};
+      float* ptrs[2] = {tmp0.data(), tmp1.data()};
+      std::uint32_t lastSeq = pipeline.getCaptureWriteSeq();
+      while (consumed.load(std::memory_order_relaxed) < kTotalBlocks) {
+        const bool ok = pipeline.waitForCaptureBlock(lastSeq, 50);
+        const std::uint32_t seq = pipeline.getCaptureWriteSeq();
+        if (!ok && seq == lastSeq && workerCap.availableRead() < bs) {
+          timeouts.fetch_add(1, std::memory_order_relaxed);
+          continue;
+        }
+        lastSeq = seq;
+        while (workerCap.availableRead() >= bs) {
+          workerCap.readPlanar(ptrs, kInCh, bs);
+          consumed.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    });
+
+    std::array<float, bs> hwIn{}, hwOut{};
+    const void* inPtrs[2] = {hwIn.data(), hwIn.data()};
+    void* outPtrs[2] = {hwOut.data(), hwOut.data()};
+    SampleFormat fmts[2] = {SampleFormat::Float32LSB, SampleFormat::Float32LSB};
+
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int b = 0; b < kTotalBlocks; ++b) {
+      hwIn[0] = static_cast<float>(b + 1);
+      pipeline.processDuplexBlock(inPtrs, fmts, kInCh, outPtrs, fmts, kOutCh, bs);
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    worker.join();
+    const double elapsedMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t0).count();
+    assert(consumed.load() == kTotalBlocks);
+    assert(timeouts.load() == 0);
+    std::printf(
+        "PASS: waitProtocol zero lost wakeups (consumed=%d/%d timeouts=%d elapsed=%.1fms)\n",
+        consumed.load(), kTotalBlocks, timeouts.load(), elapsedMs);
+  }
+
+  // 3. setRunning(false) must wake a sleeping worker immediately (well before 200ms timeout).
+  {
+    const std::uint32_t lastSeq = pipeline.getCaptureWriteSeq();
+    std::atomic<bool> returned{false};
+    double elapsedMs = 0.0;
+    std::thread worker([&]() {
+      const auto t0 = std::chrono::steady_clock::now();
+      (void)pipeline.waitForCaptureBlock(lastSeq, 200);
+      elapsedMs = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - t0).count();
+      returned.store(true, std::memory_order_release);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    assert(!returned.load(std::memory_order_acquire));
+    pipeline.setRunning(false);
+    worker.join();
+    assert(elapsedMs < 100.0);
+    std::printf("PASS: waitProtocol stop wakeup (elapsed=%.2fms)\n", elapsedMs);
+  }
+
+  pipeline.detachSharedBuffers();
+}
+
 } // namespace
 
 int main() {
@@ -281,6 +385,7 @@ int main() {
   testSampleConversions();
   testBufferNegotiation();
   testLockFreeDuplexAndLoopback();
+  testWaitProtocol();
   std::printf("=== ALL C++ RT PIPELINE TESTS PASSED ===\n");
   return 0;
 }
