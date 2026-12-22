@@ -31,6 +31,9 @@ assert.ok(/registerSchemesAsPrivileged/.test(mainCode), 'main.cjs must register 
 assert.ok(/protocol\.handle\(/.test(mainCode), 'main.cjs must serve dist/ via protocol.handle');
 assert.ok(/relative\(/.test(mainCode), 'main.cjs must guard against path traversal in protocol handler');
 assert.ok(/index\.html/.test(mainCode), 'main.cjs must resolve dist/index.html');
+assert.ok(/\.protocol\s*===/.test(mainCode) && /\.host\s*===/.test(mainCode), 'main.cjs must validate app:// origin using protocol and host (not Node URL.origin which returns "null")');
+assert.ok(/speaker-selection/.test(mainCode), 'main.cjs must allow speaker-selection permission for output routing');
+assert.ok(!/new URL\([^)]+\)\.origin/.test(mainCode), 'main.cjs must not use new URL(...).origin for custom app:// scheme');
 assert.ok(!/\/app\/applet/.test(mainCode), 'main.cjs must not contain local dev path /app/applet');
 assert.ok(!/\/app\/applet/.test(preloadCode), 'preload.cjs must not contain local dev path /app/applet');
 assert.ok(/exposeInMainWorld\(["']teac144Desktop["']/.test(preloadCode), 'preload.cjs must expose teac144Desktop bridge');

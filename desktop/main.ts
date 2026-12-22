@@ -13,6 +13,7 @@ const ALLOWED_AUDIO_MIDI_PERMISSIONS = new Set<string>([
   'media',
   'audioCapture',
   'mediaKeySystem',
+  'speaker-selection',
   'midi',
   'midiSysex',
 ]);
@@ -132,16 +133,21 @@ function registerDistProtocol(distDir: string): void {
 }
 
 function isAllowedAppOrigin(requestingUrl: string, devServerUrl: string | null): boolean {
-  if (!requestingUrl) {
-    return true;
+  if (!requestingUrl || requestingUrl === 'null') {
+    return false;
   }
   try {
-    const origin = new URL(requestingUrl).origin;
-    if (origin === APP_ORIGIN) {
+    // Node's WHATWG URL.origin returns "null" for non-special schemes like app://,
+    // which previously caused every permission check/request for app://teac144 to be denied.
+    const parsed = new URL(requestingUrl);
+    if (parsed.protocol === `${APP_SCHEME}:` && parsed.host === APP_HOST) {
       return true;
     }
-    if (devServerUrl && origin === new URL(devServerUrl).origin) {
-      return true;
+    if (devServerUrl) {
+      const devParsed = new URL(devServerUrl);
+      if (parsed.protocol === devParsed.protocol && parsed.host === devParsed.host) {
+        return true;
+      }
     }
   } catch {
     return false;
@@ -152,22 +158,39 @@ function isAllowedAppOrigin(requestingUrl: string, devServerUrl: string | null):
 function configurePermissions(devServerUrl: string | null): void {
   const defaultSession = session.defaultSession;
 
-  defaultSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin, details) => {
-    if (!isAllowedAppOrigin(requestingOrigin, devServerUrl)) {
+  defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    const candidateUrl =
+      requestingOrigin && requestingOrigin !== 'null'
+        ? requestingOrigin
+        : details.securityOrigin && details.securityOrigin !== 'null'
+          ? details.securityOrigin
+          : details.requestingUrl || (details.isMainFrame ? (webContents?.getURL() ?? '') : '');
+    if (!isAllowedAppOrigin(candidateUrl, devServerUrl)) {
       return false;
     }
     if (!ALLOWED_AUDIO_MIDI_PERMISSIONS.has(permission)) {
       return false;
     }
-    if (permission === 'media' && details && 'mediaType' in details && details.mediaType === 'video') {
+    if (permission === 'media' && details.mediaType === 'video') {
       return false;
     }
     return true;
   });
 
   defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
-    const requestingUrl = details.requestingUrl || webContents.getURL();
-    if (!isAllowedAppOrigin(requestingUrl, devServerUrl)) {
+    const securityOrigin =
+      'securityOrigin' in details && typeof details.securityOrigin === 'string'
+        ? details.securityOrigin
+        : '';
+    const candidateUrl =
+      details.requestingUrl && details.requestingUrl !== 'null'
+        ? details.requestingUrl
+        : securityOrigin && securityOrigin !== 'null'
+          ? securityOrigin
+          : details.isMainFrame
+            ? webContents.getURL()
+            : '';
+    if (!isAllowedAppOrigin(candidateUrl, devServerUrl)) {
       callback(false);
       return;
     }
@@ -176,7 +199,8 @@ function configurePermissions(devServerUrl: string | null): void {
       return;
     }
     if (permission === 'media' && 'mediaTypes' in details && Array.isArray(details.mediaTypes)) {
-      const onlyAudio = details.mediaTypes.length === 0 || details.mediaTypes.every((t) => t === 'audio');
+      const onlyAudio =
+        details.mediaTypes.length === 0 || details.mediaTypes.every((t) => t === 'audio');
       callback(onlyAudio);
       return;
     }

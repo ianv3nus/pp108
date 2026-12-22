@@ -8288,12 +8288,22 @@ export class AudioEngine {
     );
   }
 
+  private isDesktopRuntime(): boolean {
+    if (typeof window === 'undefined') {
+      return false;
+    }
+    return Boolean(
+      (window as unknown as { teac144Desktop?: { isDesktop?: boolean } }).teac144Desktop?.isDesktop
+    );
+  }
+
   private async diagnoseAudioPermissionError(
     err: unknown
   ): Promise<{ message: string; category: AudioDiagnosticCategory }> {
     const envBlock = this.checkAudioCaptureEnvironment();
     if (envBlock) return { message: envBlock, category: 'permission-denied' };
 
+    const isDesktop = this.isDesktopRuntime();
     const name =
       err instanceof Error
         ? err.name
@@ -8301,13 +8311,15 @@ export class AudioEngine {
           ? String((err as { name?: unknown }).name ?? '')
           : '';
     const msg = err instanceof Error ? err.message : String(err ?? '');
+    const detail = msg && name && !msg.includes(name) ? `${name}: ${msg}` : msg || name || 'NotAllowedError';
 
     if (/permission denied by system/i.test(msg)) {
       this.micPermissionState = 'denied';
       return {
         category: 'permission-denied',
-        message:
-          'Permiso denegado por el sistema ("Permission denied by system"). Windows/macOS o el contenedor está bloqueando el micrófono para el navegador. En Windows: Configuración → Privacidad y seguridad → Micrófono → activá "Acceso al micrófono" y "Permitir que las aplicaciones de escritorio accedan al micrófono" (en macOS: Ajustes del Sistema → Privacidad y seguridad → Micrófono). Luego recargá la página y volvé a pulsar "Conectar / Detectar Placa".',
+        message: isDesktop
+          ? `Windows bloqueó el acceso de captura de audio a la aplicación de escritorio ("${detail}"). Revisá Configuración → Privacidad y seguridad → Micrófono → activá "Acceso al micrófono" y "Permitir que las aplicaciones de escritorio accedan al micrófono", luego cerrá y reabrí TEAC 144 Autónomo.`
+          : 'Permiso denegado por el sistema ("Permission denied by system"). Windows/macOS o el contenedor está bloqueando el micrófono para el navegador. En Windows: Configuración → Privacidad y seguridad → Micrófono → activá "Acceso al micrófono" y "Permitir que las aplicaciones de escritorio accedan al micrófono" (en macOS: Ajustes del Sistema → Privacidad y seguridad → Micrófono). Luego recargá la página y volvé a pulsar "Conectar / Detectar Placa".',
       };
     }
 
@@ -8321,6 +8333,15 @@ export class AudioEngine {
             'Ventana de permiso cerrada sin autorizar el micrófono. Volvé a pulsar "Conectar / Detectar Placa" y elegí "Permitir".',
         };
       }
+      if (isDesktop) {
+        if (permState === 'denied' || /permission denied/i.test(msg)) {
+          this.micPermissionState = 'denied';
+        }
+        return {
+          category: 'permission-denied',
+          message: `La aplicación de escritorio rechazó abrir la captura de audio (${detail}). Verificá que ninguna política de seguridad de Windows/antivirus esté bloqueando el micrófono para TEAC144.exe y que la interfaz esté conectada y habilitada como entrada en Sonido de Windows.`,
+        };
+      }
       if (permState === 'denied' || /permission denied/i.test(msg)) {
         this.micPermissionState = 'denied';
         return {
@@ -8331,7 +8352,7 @@ export class AudioEngine {
       }
       return {
         category: 'permission-denied',
-        message: `Acceso al micrófono bloqueado por permisos del navegador o del iframe (${msg || name || 'NotAllowedError'}).`,
+        message: `Acceso al micrófono bloqueado por permisos del navegador o del iframe (${detail}).`,
       };
     }
 
@@ -13041,12 +13062,29 @@ export class AudioEngine {
           actionHint =
             'Conectá tu PreSonus AudioBox GO por USB en Windows, verificá en Configuración de sonido de Windows que aparezca como entrada/salida activa y pulsá "Conectar / Detectar Placa".';
           break;
-        case 'permission-denied':
-          summaryText = 'Permiso denegado o bloqueado por navegador/sistema operativo.';
+        case 'permission-denied': {
+          const isDesktop = this.isDesktopRuntime();
+          const hasSysDeny = Boolean(
+            this.audioInputError && /permission denied by system/i.test(this.audioInputError)
+          );
+          if (!secureContext) {
+            summaryText = 'Contexto no seguro: la captura de audio requiere HTTPS, localhost o app:// seguro.';
+          } else if (!permissionsPolicyAllowed) {
+            summaryText = 'Política de permisos del entorno bloqueando el acceso al micrófono.';
+          } else if (hasSysDeny) {
+            summaryText = 'Acceso al micrófono bloqueado por la privacidad del sistema operativo.';
+          } else if (isDesktop) {
+            summaryText = 'Captura de audio rechazada en la aplicación de escritorio (permiso no concedido).';
+          } else {
+            summaryText = 'Permiso de micrófono denegado en el navegador.';
+          }
           actionHint =
             this.audioInputError ??
-            'Habilitá el permiso de micrófono en Windows y en el candado del navegador junto a la URL, recargá y volvé a autorizar.';
+            (isDesktop
+              ? 'Verificá en Windows → Configuración → Privacidad y seguridad → Micrófono (aplicaciones de escritorio), que la interfaz aparezca habilitada como entrada de grabación y volvé a pulsar "Conectar / Detectar Placa".'
+              : 'Habilitá el permiso de micrófono en Windows y en el candado del navegador junto a la URL, recargá y volvé a autorizar.');
           break;
+        }
         case 'device-busy':
           summaryText = 'Interfaz ocupada en modo exclusivo por otro programa.';
           actionHint =
