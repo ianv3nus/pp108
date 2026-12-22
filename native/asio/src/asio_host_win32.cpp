@@ -13,6 +13,10 @@
 #include <thread>
 #include <vector>
 
+#if defined(TEAC144_HAS_ASIO_SDK) && defined(TEAC144_HAS_CWASIO)
+  #error "TEAC144_HAS_ASIO_SDK and TEAC144_HAS_CWASIO are mutually exclusive."
+#endif
+
 #if defined(_WIN32) && defined(TEAC144_HAS_ASIO_SDK)
 
 #ifndef WIN32_LEAN_AND_MEAN

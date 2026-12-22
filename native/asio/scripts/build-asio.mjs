@@ -66,9 +66,11 @@ if (process.platform === 'win32') {
 
 const gypArgs = [
   'rebuild',
-  `--asio_sdk_dir=${validatedSdkDir ? validatedSdkDir.replace(/\\/g, '/') : ''}`,
   `--use_cwasio=${enableCwAsio ? 1 : 0}`,
 ];
+if (!enableCwAsio && validatedSdkDir) {
+  gypArgs.push(`--asio_sdk_dir=${validatedSdkDir.replace(/\\/g, '/')}`);
+}
 if (process.platform === 'win32') {
   gypArgs.push('--arch=x64');
 }

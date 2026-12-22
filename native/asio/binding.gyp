@@ -43,20 +43,7 @@
             ],
             "conditions": [
               [
-                "asio_sdk_dir!=''",
-                {
-                  "defines": [
-                    "TEAC144_HAS_ASIO_SDK=1"
-                  ],
-                  "include_dirs": [
-                    "<(asio_sdk_dir)/common",
-                    "<(asio_sdk_dir)/host",
-                    "<(asio_sdk_dir)/host/pc"
-                  ]
-                }
-              ],
-              [
-                "asio_sdk_dir=='' and use_cwasio==1",
+                "use_cwasio==1",
                 {
                   "defines": [
                     "TEAC144_HAS_CWASIO=1"
@@ -66,6 +53,19 @@
                   ],
                   "dependencies": [
                     "cwasio_lib"
+                  ]
+                }
+              ],
+              [
+                "use_cwasio==0 and asio_sdk_dir!=''",
+                {
+                  "defines": [
+                    "TEAC144_HAS_ASIO_SDK=1"
+                  ],
+                  "include_dirs": [
+                    "<(asio_sdk_dir)/common",
+                    "<(asio_sdk_dir)/host",
+                    "<(asio_sdk_dir)/host/pc"
                   ]
                 }
               ]
@@ -79,7 +79,7 @@
       "type": "none",
       "conditions": [
         [
-          "OS=='win' and asio_sdk_dir=='' and use_cwasio==1",
+          "OS=='win' and use_cwasio==1",
           {
             "type": "static_library",
             "sources": [
