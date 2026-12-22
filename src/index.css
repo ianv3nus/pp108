@@ -1,0 +1,1559 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Chakra Petch", sans-serif;
+  --font-sans: "Plus Jakarta Sans", sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   TEAC 144 Autónomo — Authentic Analog Portastudio Hardware Styling
+   Model-faithful chassis finishes: TEAC 144 (1979) & TASCAM 244 (1982)
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+:root,
+.chassis-tascam-244 {
+  /* TASCAM 244 (1982): Satin Molded Black ABS Plastic Chassis & Molded Espresso Side Cheeks */
+  --case-bg: #111317;
+  --case-shell: #1a1c21;
+  --case-header-bg: #17191e;
+  --case-cheek-244: #2d2420;
+  --case-cheek-144: #70421e;
+
+  /* Satin Molded Black Plastic TASCAM 244 Mixer Faceplate */
+  --case-faceplate: #22252c;
+  --case-faceplate-alt: #1b1d23;
+  --case-faceplate-header: #16181d;
+  --case-faceplate-header-ink: #f3f5f8;
+  --case-faceplate-stripe: #e56d18;
+  --case-face-ink: #f0f3f7;
+  --case-face-ink-muted: #9aa2b0;
+
+  /* Satin Black Plastic Upper Deck, Meter Bridge & Cassette Bay */
+  --case-bridge: #1d2027;
+  --case-panel: #252831;
+  --case-panel-2: #191c22;
+  --case-timeline-neutral: #1e2128;
+  --case-well: #121418;
+  --case-well-ink: #f2f4f7;
+  --case-well-muted: #939ba8;
+
+  --case-border: #333845;
+  --case-border-muted: rgba(255, 255, 255, 0.12);
+  --case-face-divider: rgba(255, 255, 255, 0.13);
+  --case-face-tint: rgba(255, 255, 255, 0.045);
+  --case-face-tint-soft: rgba(255, 255, 255, 0.025);
+  --case-face-tint-strong: rgba(255, 255, 255, 0.075);
+
+  --case-ink: #eff1f5;
+  --case-ink-muted: #a1a9b8;
+
+  /* Authentic 1982 TASCAM Indicators & Accents */
+  --case-accent: #e56d18;
+  --case-accent-ink: #140c05;
+  --case-accent-2: #dda027;
+  --case-accent-2-ink: #151007;
+  --case-danger: #d93529;
+  --case-danger-ink: #fff6f5;
+  --case-ok: #269152;
+  --case-ok-ink: #f3fff8;
+
+  /* Tactile Console Controls: Vintage Warm Brownish-Grey Molded Buttons */
+  --case-btn-bg: #6b5f52;
+  --case-btn-ink: #faf6ef;
+  --case-btn-hover: #796c5d;
+  --case-btn-border: #827566;
+  --case-btn-disabled-bg: #3b352e;
+  --case-btn-disabled-ink: #9c9285;
+
+  /* Dropdown Selects: Medium Grey (Active) & Darker Grey (Bypass) */
+  --case-select-bg: #5a606d;
+  --case-select-hover: #656c7a;
+  --case-select-ink: #f6f7fa;
+  --case-select-border: #767e8e;
+  --case-select-bypass-bg: #363a44;
+  --case-select-bypass-hover: #404550;
+  --case-select-bypass-ink: #c6ccd7;
+  --case-select-bypass-border: #4a505e;
+
+  /* Incandescent Warm Champagne-Amber Analog VU Meters */
+  --case-vu-frame: #16181e;
+  --case-vu-bg: #f5e2b5;
+  --case-vu-ink: #1d1710;
+  --case-vu-red: #bf261b;
+
+  /* TASCAM 244 Knob & Fader Palette (Red Trim, Orange EQ Gain, Navy EQ Freq, Green FX A/B, Dark-Blue Pan) */
+  --case-knob-ring: #181a20;
+  --case-knob-stroke: rgba(0, 0, 0, 0.85);
+  --case-knob-tick: #a4adbc;
+  --case-cap-silver: #d4d8df;
+  --case-cap-ivory: #f5efe0;
+  --case-cap-blue: #276296;
+  --case-cap-navy: #0e2444;
+  --case-cap-dark-blue: #1e4b8a;
+  --case-cap-red: #c43025;
+  --case-cap-amber: #e56d18;
+  --case-cap-dark-orange: #b54508;
+  --case-cap-grey: #828a96;
+  --case-cap-light-grey: #b4bcc6;
+  --case-cap-green: #1e7a46;
+  --case-cap-dark: #4a5260;
+
+  --case-fader-slot: #101216;
+  --case-fader-cap: #383c44;
+  --case-fader-cap-master: #cd3124;
+  --case-fader-line: #e56d18;
+  --case-fader-line-master: #140c05;
+
+  --case-modal-backdrop: rgba(8, 9, 12, 0.85);
+  --case-cassette-shell: #1a1d24;
+  --case-cassette-label: #f0e8d6;
+}
+
+/* ─── TEAC 144 (1979): Oiled Walnut Wood Cheeks & Satin Molded Black Plastic Chassis ─── */
+.chassis-teac-144 {
+  --case-bg: #111317;
+  --case-shell: #1a1c21;
+  --case-header-bg: #17191e;
+
+  /* Satin Molded Black Plastic TEAC 144 Mixer Faceplate */
+  --case-faceplate: #22252c;
+  --case-faceplate-alt: #1b1d23;
+  --case-faceplate-header: #16181d;
+  --case-faceplate-header-ink: #f3f5f8;
+  --case-faceplate-stripe: #c44f12;
+  --case-face-ink: #f0f3f7;
+  --case-face-ink-muted: #9aa2b0;
+  --case-face-divider: rgba(255, 255, 255, 0.13);
+  --case-face-tint: rgba(255, 255, 255, 0.045);
+  --case-face-tint-soft: rgba(255, 255, 255, 0.025);
+  --case-face-tint-strong: rgba(255, 255, 255, 0.075);
+
+  /* Satin Black Plastic Upper Bridge & Cassette Bay */
+  --case-bridge: #1d2027;
+  --case-panel: #252831;
+  --case-panel-2: #191c22;
+  --case-timeline-neutral: #1e2128;
+  --case-well: #121418;
+  --case-well-ink: #f2f4f7;
+  --case-well-muted: #939ba8;
+  --case-border: #333845;
+
+  /* Classic 1979 TEAC Copper-Orange & Slate Accents */
+  --case-accent: #d86117;
+  --case-accent-ink: #120b05;
+  --case-accent-2: #d1a32c;
+  --case-accent-2-ink: #141008;
+
+  --case-btn-bg: #6b5f52;
+  --case-btn-ink: #faf6ef;
+  --case-btn-hover: #796c5d;
+  --case-btn-border: #827566;
+  --case-btn-disabled-bg: #3b352e;
+  --case-btn-disabled-ink: #9c9285;
+
+  --case-vu-bg: #f8e8c3;
+
+  --case-knob-ring: #181a20;
+  --case-knob-tick: #a4adbc;
+  --case-cap-silver: #dbe0e7;
+  --case-cap-ivory: #f0f2f5;
+  --case-cap-blue: #2e597a;
+  --case-cap-navy: #0e2444;
+  --case-cap-dark-blue: #1e4b8a;
+  --case-cap-amber: #d86117;
+  --case-cap-dark-orange: #b54508;
+  --case-cap-grey: #828a96;
+  --case-cap-light-grey: #b4bcc6;
+  --case-cap-green: #1e7a46;
+  --case-cap-dark: #4a5260;
+  --case-fader-cap: #383c44;
+  --case-fader-cap-master: #cd3124;
+  --case-fader-line: #e56d18;
+  --case-fader-line-master: #140c05;
+
+  --case-cassette-shell: #1a1d24;
+  --case-cassette-label: #edf0f4;
+}
+
+/* ─── TASCAM 246 (1985): Dark Charcoal-Gunmetal Anodized Faceplate & Metallic Side Cheeks ─── */
+.chassis-tascam-246 {
+  --case-bg: #0e1014;
+  --case-shell: #16181f;
+  --case-header-bg: #13151b;
+  --case-cheek-246: #262a33;
+
+  --case-faceplate: #1c1f27;
+  --case-faceplate-alt: #16181f;
+  --case-faceplate-header: #12141a;
+  --case-faceplate-header-ink: #f4f6f9;
+  --case-faceplate-stripe: #e58624;
+  --case-face-ink: #f1f4f8;
+  --case-face-ink-muted: #98a2b3;
+  --case-face-divider: rgba(255, 255, 255, 0.14);
+  --case-face-tint: rgba(255, 255, 255, 0.045);
+  --case-face-tint-soft: rgba(255, 255, 255, 0.025);
+  --case-face-tint-strong: rgba(255, 255, 255, 0.08);
+
+  --case-bridge: #1a1d24;
+  --case-panel: #22262f;
+  --case-panel-2: #171a20;
+  --case-timeline-neutral: #1b1e25;
+  --case-well: #101217;
+  --case-well-ink: #f2f4f7;
+  --case-well-muted: #929bab;
+  --case-border: #323846;
+
+  --case-accent: #e58624;
+  --case-accent-ink: #140c04;
+  --case-accent-2: #3b82c4;
+  --case-accent-2-ink: #f4f9ff;
+  --case-danger: #d93529;
+  --case-danger-ink: #fff6f5;
+  --case-ok: #269152;
+  --case-ok-ink: #f3fff8;
+
+  --case-btn-bg: #232730;
+  --case-btn-ink: #f1f4f8;
+  --case-btn-hover: #2d323e;
+  --case-btn-border: #363d4b;
+  --case-btn-disabled-bg: #171a20;
+  --case-btn-disabled-ink: #6b7280;
+
+  --case-select-bg: #4f5563;
+  --case-select-hover: #5b6272;
+  --case-select-ink: #f6f7fa;
+  --case-select-border: #6c7485;
+  --case-select-bypass-bg: #31353f;
+  --case-select-bypass-hover: #3b404c;
+  --case-select-bypass-ink: #c4cad6;
+  --case-select-bypass-border: #464c5a;
+
+  --case-vu-bg: #f6e4ba;
+
+  --case-knob-ring: #171920;
+  --case-knob-tick: #a6b0c0;
+  --case-cap-silver: #d6dbe2;
+  --case-cap-ivory: #f5efe0;
+  --case-cap-blue: #276296;
+  --case-cap-navy: #142a4f;
+  --case-cap-dark-blue: #1f4f8f;
+  --case-cap-red: #cc3426;
+  --case-cap-amber: #e58624;
+  --case-cap-dark-orange: #b54508;
+  --case-cap-grey: #7d8592;
+  --case-cap-light-grey: #b4bcc6;
+  --case-cap-green: #207d48;
+  --case-cap-dark: #434a57;
+
+  --case-fader-cap: #252933;
+  --case-fader-cap-master: #cd3124;
+  --case-fader-line: #e58624;
+  --case-fader-line-master: #140c05;
+
+  --case-cassette-shell: #181b22;
+  --case-cassette-label: #f0e8d6;
+}
+
+/* ─── FOSTEX 250 (1981): Authentic Warm Taupe-Pewter Metallic Deck, Color-Coded Knob Caps, Brushed Champagne Fader Plate & Vermilion Trim ─── */
+.chassis-fostex-250 {
+  --case-bg: #161412;
+  --case-shell: #59544c;
+  --case-header-bg: #3b3731;
+  --case-cheek-250: #35312c;
+
+  /* Authentic 1981 Warm Taupe-Pewter Metallic Faceplate with Crisp Off-White Silkscreen */
+  --case-faceplate: #6b665d;
+  --case-faceplate-alt: #615c54;
+  --case-faceplate-header: #5c574f;
+  --case-faceplate-header-ink: #f4f1ea;
+  --case-faceplate-stripe: #ea571f;
+  --case-face-ink: #f4f1ea;
+  --case-face-ink-muted: #dfd9cd;
+  --case-face-divider: rgba(28, 25, 21, 0.44);
+  --case-face-tint: rgba(20, 18, 15, 0.24);
+  --case-face-tint-soft: rgba(20, 18, 15, 0.14);
+  --case-face-tint-strong: rgba(16, 14, 12, 0.38);
+
+  --case-bridge: #5c574f;
+  --case-panel: #524d46;
+  --case-panel-2: #3d3934;
+  --case-timeline-neutral: #2b2824;
+  --case-well: #111110;
+  --case-well-ink: #f4f1ea;
+  --case-well-muted: #b8b2a6;
+  --case-border: #33302b;
+  --case-border-muted: rgba(244, 241, 234, 0.18);
+
+  --case-accent: #ea571f;
+  --case-accent-ink: #1a0802;
+  --case-accent-2: #f39a1e;
+  --case-accent-2-ink: #1c1103;
+  --case-danger: #e43f22;
+  --case-danger-ink: #fff7f5;
+  --case-ok: #7eab2d;
+  --case-ok-ink: #121a04;
+
+  /* Sculpted Dark Graphite Logic Keys & Controls */
+  --case-btn-bg: #2a2724;
+  --case-btn-ink: #f4f1ea;
+  --case-btn-hover: #383430;
+  --case-btn-border: #1b1917;
+  --case-btn-disabled-bg: #23201d;
+  --case-btn-disabled-ink: #8a8378;
+
+  --case-select-bg: #46423c;
+  --case-select-hover: #534e47;
+  --case-select-ink: #f5f2eb;
+  --case-select-border: #2c2925;
+  --case-select-bypass-bg: #36322d;
+  --case-select-bypass-hover: #423e38;
+  --case-select-bypass-ink: #d4cec2;
+  --case-select-bypass-border: #2a2723;
+
+  /* Warm Incandescent Golden-Amber Backlit VU Meters */
+  --case-vu-frame: #36322c;
+  --case-vu-bg: #f9cf66;
+  --case-vu-ink: #1e1710;
+  --case-vu-red: #d42b1c;
+
+  /* Iconic 1981 Color-Coded Knob Caps: Blue MONMIX, Lime-Green AUX, Amber PAN/RCV, Putty EQ, Vermilion TRIM, Charcoal PHONES/PITCH */
+  --case-knob-ring: #171615;
+  --case-knob-stroke: rgba(0, 0, 0, 0.9);
+  --case-knob-tick: #eeeae0;
+  --case-cap-silver: #d4cec2;
+  --case-cap-ivory: #ece6da;
+  --case-cap-blue: #4c90c6;
+  --case-cap-navy: #244f78;
+  --case-cap-dark-blue: #3470a4;
+  --case-cap-red: #e54922;
+  --case-cap-amber: #f39a1e;
+  --case-cap-dark-orange: #d8521a;
+  --case-cap-grey: #cdc7ba;
+  --case-cap-light-grey: #cdc7ba;
+  --case-cap-green: #9fc43b;
+  --case-cap-dark: #35322e;
+
+  /* Matte Pewter-Charcoal Slider Caps (CH 1-4 & MASTER 1-2) on Brushed Champagne-Silver Fader Plate */
+  --case-fader-slot: #11100f;
+  --case-fader-cap: #4b4741;
+  --case-fader-cap-master: #4b4741;
+  --case-fader-line: #f4f1ea;
+  --case-fader-line-master: #f4f1ea;
+
+  --case-cassette-shell: #171615;
+  --case-cassette-label: #e9e0cc;
+}
+
+/* ─── YAMAHA PRODUCER SERIES MT44 / MM30 / PB44 / RB30 (1983): Brushed Pewter-Slate Steel & Powder-Blue Faders ─── */
+.chassis-yamaha-mt44 {
+  --case-bg: #101216;
+  --case-shell: #41464d;
+  --case-header-bg: #2e3238;
+  --case-cheek-yamaha: #272b30;
+
+  /* 1983 Producer Series Brushed Gunmetal-Pewter Metallic Faceplate */
+  --case-faceplate: #676c72;
+  --case-faceplate-alt: #5a5f65;
+  --case-faceplate-header: #44484e;
+  --case-faceplate-header-ink: #f3f5f8;
+  --case-faceplate-stripe: #6d9ac8;
+  --case-face-ink: #f2f5f9;
+  --case-face-ink-muted: #d5dbe4;
+  --case-face-divider: rgba(18, 20, 24, 0.45);
+  --case-face-tint: rgba(14, 17, 22, 0.24);
+  --case-face-tint-soft: rgba(14, 17, 22, 0.14);
+  --case-face-tint-strong: rgba(12, 14, 18, 0.38);
+
+  --case-bridge: #575c62;
+  --case-panel: #4c5157;
+  --case-panel-2: #22262d;
+  --case-timeline-neutral: #1c2026;
+  --case-well: #0d1015;
+  --case-well-ink: #f2f5f9;
+  --case-well-muted: #9aa3b2;
+  --case-border: #2a2e35;
+  --case-border-muted: rgba(255, 255, 255, 0.16);
+
+  --case-accent: #6d9ac8;
+  --case-accent-ink: #08121e;
+  --case-accent-2: #e66a17;
+  --case-accent-2-ink: #140a03;
+  --case-danger: #dc352e;
+  --case-danger-ink: #fff6f5;
+  --case-ok: #26a65b;
+  --case-ok-ink: #f3fff8;
+
+  /* Matte Charcoal & Pewter Tactile Hardware Controls */
+  --case-btn-bg: #2c3037;
+  --case-btn-ink: #f0f4f8;
+  --case-btn-hover: #383d46;
+  --case-btn-border: #191c21;
+  --case-btn-disabled-bg: #23272d;
+  --case-btn-disabled-ink: #7d8592;
+
+  --case-select-bg: #3e434b;
+  --case-select-hover: #494f58;
+  --case-select-ink: #f4f6fa;
+  --case-select-border: #22262c;
+  --case-select-bypass-bg: #2f333a;
+  --case-select-bypass-hover: #393e46;
+  --case-select-bypass-ink: #c6cdd8;
+  --case-select-bypass-border: #22252b;
+
+  /* Iconic 1983 Yamaha Charcoal Knurled Knobs & White/Silver Indicators */
+  --case-knob-ring: #17191e;
+  --case-knob-stroke: rgba(0, 0, 0, 0.88);
+  --case-knob-tick: #e8edf4;
+  --case-cap-silver: #cfd5dd;
+  --case-cap-ivory: #edf1f6;
+  --case-cap-blue: #4c82b6;
+  --case-cap-navy: #1d3c62;
+  --case-cap-dark-blue: #2d5582;
+  --case-cap-red: #c23b2d;
+  --case-cap-amber: #dc7b24;
+  --case-cap-dark-orange: #b55412;
+  --case-cap-grey: #5a6068;
+  --case-cap-light-grey: #9ea5b0;
+  --case-cap-green: #267d4c;
+  --case-cap-dark: #282b31;
+
+  /* Signature MM30 Powder-Blue Rectangular Fader Caps */
+  --case-fader-slot: #0f1115;
+  --case-fader-cap: #709ec9;
+  --case-fader-cap-master: #608fbd;
+  --case-fader-line: #f8fafc;
+  --case-fader-line-master: #ffffff;
+
+  --case-cassette-shell: #181b20;
+  --case-cassette-label: #e7ecf2;
+}
+
+.chassis-yamaha-mt44 .machine-cheek {
+  background-color: var(--case-cheek-yamaha);
+}
+
+/* Brushed Pewter-Grey Steel Faceplate (MM30 / MT44 / PB44) */
+.yamaha-metal-plate {
+  background-color: #656a70;
+  border: 1px solid #2b2f36;
+  color: #f2f5f9;
+}
+
+.yamaha-metal-plate-dark {
+  background-color: #54595f;
+  border: 1px solid #252930;
+  color: #f2f5f9;
+}
+
+/* Smoked Acrylic Recessed Window / Meter / Counter / Transport Bay */
+.yamaha-dark-bay {
+  background-color: #14171d;
+  border: 1px solid #232832;
+  color: #eef2f7;
+}
+
+/* Tactile Matte-Charcoal Hardware Pushbutton */
+.yamaha-tactile-key {
+  background-color: #2b3038;
+  border: 1px solid #12151a;
+  border-radius: 2px;
+  color: #e6ebf2;
+}
+
+.yamaha-tactile-key:hover:not(:disabled) {
+  background-color: #363c46;
+}
+
+.yamaha-tactile-key:active:not(:disabled),
+.yamaha-tactile-key-pressed {
+  background-color: #20242b;
+}
+
+/* Signature MT44 Mechanical Tumbling Drum Counter */
+.yamaha-drum-counter {
+  background-color: #0b0d11;
+  border: 1.5px solid #2b313c;
+}
+
+/* Signature MT44 Brushed Cassette Viewing Door */
+.yamaha-cassette-door {
+  background-color: #5e636a;
+  border: 1.5px solid #262a31;
+}
+
+/* Yamaha Horizontal 3-Way Slide Switch Housing */
+.yamaha-slide-switch {
+  background-color: #14171c;
+  border: 1px solid #262b34;
+}
+
+/* ─── CLARION XD-5500 + XA-5500 (1983): Brushed Champagne-Silver & Warm Gunmetal-Pewter Rack ─── */
+.chassis-clarion-5500 {
+  --case-bg: #121210;
+  --case-shell: #21201d;
+  --case-header-bg: #191815;
+  --case-cheek-clarion: #141413;
+  --case-faceplate: #7b756b;
+  --case-faceplate-alt: #635e56;
+  --case-faceplate-header: #1c1b19;
+  --case-faceplate-header-ink: #f2efe8;
+  --case-faceplate-stripe: #6c8f32;
+  --case-face-ink: #f1eee7;
+  --case-face-ink-muted: #d8d3c8;
+  --case-face-divider: rgba(24, 22, 19, 0.42);
+  --case-face-tint: rgba(20, 19, 17, 0.22);
+  --case-face-tint-soft: rgba(20, 19, 17, 0.12);
+  --case-face-tint-strong: rgba(16, 15, 13, 0.34);
+  --case-bridge: #57534b;
+  --case-panel: #4c4841;
+  --case-panel-2: #22211e;
+  --case-well: #111316;
+  --case-well-ink: #f1f3f5;
+  --case-well-muted: #a1a7b0;
+  --case-border: #3a3731;
+  --case-border-muted: rgba(255, 250, 240, 0.18);
+  --case-accent: #8cc63f;
+  --case-accent-ink: #111906;
+  --case-accent-2: #e59326;
+  --case-accent-2-ink: #1a0f02;
+  --case-danger: #dc352e;
+  --case-danger-ink: #fff6f5;
+  --case-ok: #7dc22c;
+  --case-ok-ink: #0f1904;
+
+  --case-knob-ring: #1a1a18;
+  --case-knob-stroke: rgba(0, 0, 0, 0.88);
+  --case-knob-tick: #ece8df;
+  --case-cap-silver: #b7b3aa;
+  --case-cap-ivory: #e9e4d9;
+  --case-cap-blue: #466d8e;
+  --case-cap-navy: #253d56;
+  --case-cap-dark-blue: #355472;
+  --case-cap-red: #b53a2a;
+  --case-cap-amber: #d48826;
+  --case-cap-dark-orange: #a85614;
+  --case-cap-grey: #6b675f;
+  --case-cap-light-grey: #9c978d;
+  --case-cap-green: #588b31;
+  --case-cap-dark: #43403b;
+
+  --case-fader-slot: #111214;
+  --case-fader-cap: #3a3833;
+  --case-fader-cap-master: #302e2a;
+  --case-fader-line: #f2efe6;
+  --case-fader-line-master: #f2efe6;
+  --case-cassette-shell: #1a1b1e;
+  --case-cassette-label: #e9e2d2;
+}
+
+.chassis-clarion-5500 .machine-cheek {
+  background-color: var(--case-cheek-clarion);
+}
+
+/* Top Unit: Clarion XD-5500 Brushed Champagne-Silver Titanium Faceplate */
+.clarion-xd-faceplate {
+  background-color: #969187;
+  border: 1px solid #3c3933;
+  color: #191815;
+  --case-face-ink: #1a1916;
+  --case-face-ink-muted: #2f2c27;
+  --case-ink: #1a1916;
+  --case-ink-muted: #2f2c27;
+  --case-accent: #181715;
+  --case-border: #3a3731;
+  --case-fader-slot: #141517;
+  --case-fader-cap: #2d2c29;
+  --case-fader-cap-master: #242320;
+  --case-fader-line: #f5f3ec;
+  --case-fader-line-master: #f5f3ec;
+}
+
+/* Bottom Unit: Clarion XA-5500 Deeper Brushed Gunmetal-Bronze Pewter Faceplate */
+.clarion-xa-faceplate {
+  background-color: #615c54;
+  border: 1px solid #2b2924;
+  color: #f0ede5;
+  --case-face-ink: #f0ede5;
+  --case-face-ink-muted: #d5d0c4;
+  --case-ink: #f0ede5;
+  --case-ink-muted: #d5d0c4;
+  --case-accent: #8cc63f;
+  --case-border: #2a2722;
+  --case-fader-slot: #101113;
+  --case-fader-cap: #36342f;
+  --case-fader-cap-master: #2c2a26;
+  --case-fader-line: #f5f3ec;
+  --case-fader-line-master: #f5f3ec;
+}
+
+/* Heavy Black Steel Angled Rack Grab Handles flanking XD-5500 & XA-5500 */
+.clarion-rack-handle-bar {
+  background-color: #1b1c1e;
+  border: 1px solid #090909;
+}
+
+.clarion-rack-bracket {
+  background-color: #1a1b1d;
+  border: 1px solid #080808;
+}
+
+/* Recessed Smoked Acrylic Control Matrix Bay */
+.clarion-dark-bay {
+  background-color: #16181c;
+  border: 1px solid #2b2d31;
+  color: #edf0f5;
+}
+
+/* Tactile Backlit Dark Rectangular Keys with Bottom LED Bar (1983 Clarion Matrix) */
+.clarion-led-key {
+  position: relative;
+  background-color: #25282e;
+  border: 1px solid #0d0e11;
+  border-radius: 2px;
+  color: #d7dce3;
+}
+
+.clarion-led-key:hover:not(:disabled) {
+  background-color: #2f333b;
+}
+
+.clarion-led-key:active:not(:disabled) {
+  background-color: #1c1e23;
+}
+
+/* Brushed Silver Rectangular Piano/Logic Transport Keys */
+.clarion-silver-key {
+  background-color: #b7b2a8;
+  color: #191815;
+  border: 1px solid #35332e;
+  border-radius: 2px;
+}
+
+.clarion-silver-key:hover:not(:disabled) {
+  background-color: #c5c0b6;
+}
+
+.clarion-silver-key:active:not(:disabled),
+.clarion-silver-key-pressed {
+  background-color: #9e998f;
+}
+
+/* Smoked Acrylic Cassette Viewing Door */
+.clarion-cassette-door {
+  background-color: #a49f95;
+  border: 1.5px solid #383530;
+}
+
+.clarion-cassette-door-dark {
+  background-color: #5b564e;
+  border: 1.5px solid #26241f;
+}
+
+.clarion-cassette-window {
+  background-color: #17191d;
+  border: 1.5px solid #222326;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--case-bg);
+    color: var(--case-ink);
+  }
+
+  *,
+  *::before,
+  *::after {
+    scrollbar-width: none !important;
+    -ms-overflow-style: none !important;
+    animation: none !important;
+    transition: none !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+    filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  *::-webkit-scrollbar {
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Studio desk backdrop */
+.case-backdrop {
+  background-color: var(--case-bg);
+  color: var(--case-ink);
+}
+
+/* Molded Satin ABS Plastic Console Chassis */
+.case-chassis {
+  background-color: var(--case-shell);
+  border: 1px solid var(--case-border);
+  border-radius: 6px;
+}
+
+/* Molded Dark Espresso Side Cheeks (TASCAM 244) */
+.chassis-tascam-244 .machine-cheek {
+  background-color: var(--case-cheek-244);
+}
+
+/* Oiled Walnut Wood Side Cheeks (TEAC 144) */
+.chassis-teac-144 .machine-cheek {
+  background-color: var(--case-cheek-144);
+}
+
+/* Brushed Charcoal-Gunmetal End Cheeks (TASCAM 246) */
+.chassis-tascam-246 .machine-cheek {
+  background-color: var(--case-cheek-246);
+}
+
+/* Molded Charcoal Slate Side Cheeks (FOSTEX 250) */
+.chassis-fostex-250 .machine-cheek {
+  background-color: var(--case-cheek-250);
+}
+
+/* Satin Molded Black ABS Plastic Mixer Faceplate */
+.machine-faceplate {
+  background-color: var(--case-faceplate);
+  color: var(--case-face-ink);
+}
+
+.chassis-tascam-244 .machine-faceplate .case-drawn-btn,
+.chassis-tascam-246 .machine-faceplate .case-drawn-btn,
+.chassis-fostex-250 .machine-faceplate .case-drawn-btn,
+.chassis-teac-144 .machine-faceplate .case-drawn-btn {
+  background-color: var(--case-btn-bg);
+  color: var(--case-btn-ink);
+  border-color: var(--case-btn-border);
+}
+
+.chassis-tascam-244 .machine-faceplate .case-drawn-btn:hover:not(:disabled),
+.chassis-tascam-246 .machine-faceplate .case-drawn-btn:hover:not(:disabled),
+.chassis-fostex-250 .machine-faceplate .case-drawn-btn:hover:not(:disabled),
+.chassis-teac-144 .machine-faceplate .case-drawn-btn:hover:not(:disabled) {
+  background-color: var(--case-btn-hover);
+}
+
+/* Static LED indicator (blinking animation removed for simple UI) */
+.case-led-blink {
+  opacity: 1;
+}
+
+.machine-bridge {
+  background-color: var(--case-bridge);
+  color: var(--case-ink);
+}
+
+.case-panel {
+  background-color: var(--case-panel);
+  border: 1px solid var(--case-border);
+  border-radius: 4px;
+  color: var(--case-ink);
+}
+
+.case-panel-soft {
+  background-color: var(--case-panel-2);
+  border: 1px solid var(--case-border-muted);
+  border-radius: 4px;
+  color: var(--case-ink);
+}
+
+.case-well {
+  background-color: var(--case-well);
+  color: var(--case-well-ink);
+  border: 1px solid var(--case-border);
+  border-radius: 4px;
+}
+
+.hardware-well {
+  background-color: var(--case-well);
+  color: var(--case-well-ink);
+}
+
+/* Warm Backlit Incandescent VU Meter Glass */
+.vu-glass {
+  background-color: var(--case-vu-bg);
+  border: 1px solid rgba(0, 0, 0, 0.55);
+  contain: layout paint;
+}
+
+/* Machined Hardware Console Buttons */
+.case-drawn-btn {
+  background-color: var(--case-btn-bg);
+  color: var(--case-btn-ink);
+  border: 1px solid var(--case-btn-border);
+  border-radius: 4px;
+}
+
+.case-drawn-btn:hover:not(:disabled) {
+  background-color: var(--case-btn-hover);
+}
+
+.case-drawn-btn:active:not(:disabled) {
+  opacity: 0.9;
+}
+
+.case-drawn-btn-accent {
+  background-color: var(--case-accent);
+  color: var(--case-accent-ink);
+  border: 1px solid rgba(0, 0, 0, 0.45);
+  border-radius: 4px;
+}
+
+.case-drawn-btn-accent:hover:not(:disabled) {
+  opacity: 0.94;
+}
+
+.case-drawn-btn-accent:active:not(:disabled) {
+  opacity: 0.88;
+}
+
+.case-select {
+  background-color: var(--case-select-bg);
+  color: var(--case-select-ink);
+  border: 1px solid var(--case-select-border);
+  border-radius: 4px;
+}
+
+.machine-faceplate .case-select {
+  height: 17px;
+  min-height: 17px;
+  line-height: 15px;
+}
+
+.machine-bridge .case-select {
+  height: 18px;
+  min-height: 18px;
+  line-height: 16px;
+}
+
+.case-select:hover:not(:disabled) {
+  background-color: var(--case-select-hover);
+}
+
+.case-select.case-select-bypass,
+.case-select[data-bypass="true"] {
+  background-color: var(--case-select-bypass-bg);
+  color: var(--case-select-bypass-ink);
+  border-color: var(--case-select-bypass-border);
+}
+
+.case-select.case-select-bypass:hover:not(:disabled),
+.case-select[data-bypass="true"]:hover:not(:disabled) {
+  background-color: var(--case-select-bypass-hover);
+}
+
+.case-select option,
+.case-select optgroup {
+  background-color: #2f333c;
+  color: #f4f6fa;
+}
+
+.case-input {
+  background-color: var(--case-panel-2);
+  color: var(--case-ink);
+  border: 1px solid var(--case-border);
+  border-radius: 4px;
+}
+
+.case-range {
+  accent-color: var(--case-accent);
+}
+
+/* Tactile Servo Keys (TASCAM 244) vs Brushed Mechanical Piano Keys (TEAC 144) */
+.transport-key {
+  border: 1px solid rgba(0, 0, 0, 0.55);
+  border-radius: 4px;
+}
+
+.transport-key:active,
+.transport-key-pressed {
+  opacity: 0.92;
+}
+
+.piano-key {
+  border: 1px solid rgba(0, 0, 0, 0.65);
+  border-radius: 2px;
+}
+
+.piano-key:active,
+.piano-key-pressed {
+  opacity: 0.92;
+}
+
+.chassis-fostex-250 .machine-faceplate {
+  background-color: var(--case-faceplate);
+}
+
+.chassis-fostex-250 .machine-bridge {
+  background-color: var(--case-bridge);
+}
+
+/* Warm incandescent amber-gold backlit VU glow specific to FOSTEX 250 */
+.chassis-fostex-250 .vu-glass {
+  background-color: #f9cf66;
+  border: 1px solid rgba(35, 26, 14, 0.72);
+}
+
+/* Brushed Champagne-Silver Aluminum Fader Plate (CH 1-4 & MASTER 1-2) */
+.fostex-fader-plate {
+  background-color: #d1c7ba;
+  border-color: #3a3630 !important;
+  --case-face-ink: #221e1a;
+  --case-face-ink-muted: #4a433b;
+  --case-ink: #221e1a;
+  --case-ink-muted: #4a433b;
+  --case-accent: #c94414;
+  --case-border: #8d8478;
+}
+
+/* Signature Vermilion-Orange Bottom Trim Strip */
+.fostex-orange-strip {
+  background-color: #ea571f;
+  color: #241006;
+  border-top: 1px solid #f78552;
+  border-bottom: 1.5px solid #2b2621;
+}
+
+/* Vertical Ventilation Louver Grille above Cassette Door */
+.fostex-louver-grille {
+  background-color: #4b4740;
+  border-top: 1px solid #2d2a26;
+  border-bottom: 1px solid #2d2a26;
+}
+
+.chassis-fostex-250 .transport-key {
+  border: 1px solid #121110;
+  border-radius: 2px;
+}
+
+.chassis-fostex-250 .transport-key:active,
+.chassis-fostex-250 .transport-key-pressed {
+  opacity: 0.92;
+}
+
+.fostex-cassette-lid {
+  background-color: #262320;
+  border: 1px solid #262320;
+  border-bottom: 2.5px solid #ea571f;
+}
+
+.fostex-led-counter {
+  background-color: #120907;
+  border: 1.5px solid #282522;
+}
+
+.fostex-led-digits {
+  color: #ff4520;
+}
+
+.fostex-front-lip {
+  background-color: #302c28;
+  border-top: 1px solid #4e4942;
+}
+
+/* ─── FOSTEX X-15 MULTITRACKER (1983): Matte Charcoal ABS Shell, Vermilion Silkscreen, Ruby Acrylic Door & Lime/Cream Knob Accents ─── */
+.chassis-fostex-x15 {
+  --case-bg: #0f1013;
+  --case-shell: #16171b;
+  --case-header-bg: #131418;
+  --case-cheek-x15: #17181d;
+
+  --case-faceplate: #18191e;
+  --case-faceplate-alt: #131419;
+  --case-faceplate-header: #121317;
+  --case-faceplate-header-ink: #f1ede4;
+  --case-faceplate-stripe: #e84c22;
+  --case-face-ink: #f1ede4;
+  --case-face-ink-muted: #b0aba0;
+  --case-face-divider: rgba(255, 255, 255, 0.09);
+  --case-face-tint: rgba(255, 255, 255, 0.025);
+  --case-face-tint-soft: rgba(255, 255, 255, 0.015);
+  --case-face-tint-strong: rgba(255, 255, 255, 0.055);
+
+  --case-bridge: #14151a;
+  --case-panel: #191a20;
+  --case-panel-2: #131419;
+  --case-timeline-neutral: #15161b;
+  --case-well: #0c0d10;
+  --case-well-ink: #f1ede4;
+  --case-well-muted: #9c978d;
+  --case-border: #2a2c34;
+  --case-border-muted: rgba(241, 237, 228, 0.12);
+
+  --case-ink: #f1ede4;
+  --case-ink-muted: #b0aba0;
+
+  /* Authentic 1983 Fostex Vermilion-Orange & Warm Cream */
+  --case-accent: #e84c22;
+  --case-accent-ink: #170602;
+  --case-accent-2: #f1962b;
+  --case-accent-2-ink: #190e02;
+  --case-danger: #e23828;
+  --case-danger-ink: #fff6f5;
+  --case-ok: #50a442;
+  --case-ok-ink: #f3fff2;
+
+  --case-btn-bg: #23252c;
+  --case-btn-ink: #f1ede4;
+  --case-btn-hover: #2f323c;
+  --case-btn-border: #0e0f13;
+  --case-btn-disabled-bg: #18191e;
+  --case-btn-disabled-ink: #726e66;
+
+  --case-select-bg: #262830;
+  --case-select-hover: #323540;
+  --case-select-ink: #f2eee6;
+  --case-select-border: #3d404d;
+  --case-select-bypass-bg: #1d1f26;
+  --case-select-bypass-hover: #262831;
+  --case-select-bypass-ink: #b9b4aa;
+  --case-select-bypass-border: #2f323c;
+
+  /* Dark Matte Knobs with Crisp White / Blue / Yellow Pointers matching real X-15 hardware */
+  --case-knob-ring: #0c0d10;
+  --case-knob-stroke: rgba(0, 0, 0, 0.96);
+  --case-knob-tick: #e4e0d6;
+  --case-cap-silver: #d4cfc3;
+  --case-cap-ivory: #efe9da;
+  --case-cap-blue: #325e84;
+  --case-cap-navy: #1c2c42;
+  --case-cap-dark-blue: #27486f;
+  --case-cap-red: #d93b24;
+  --case-cap-amber: #e84c22;
+  --case-cap-dark-orange: #c93d1b;
+  --case-cap-grey: #585b64;
+  --case-cap-light-grey: #8d9098;
+  --case-cap-green: #b7de44;
+  --case-cap-dark: #191b20;
+
+  --case-fader-slot: #07080a;
+  --case-fader-cap: #1a1c21;
+  --case-fader-cap-master: #e84c22;
+  --case-fader-line: #f5c71a;
+  --case-fader-line-master: #f0ece2;
+
+  --case-cassette-shell: #121318;
+  --case-cassette-label: #e9e2d2;
+}
+
+.chassis-fostex-x15 .machine-cheek {
+  background-color: var(--case-cheek-x15);
+}
+
+.chassis-fostex-x15 .machine-faceplate {
+  background-color: #16171b;
+}
+
+.x15-silkscreen-panel {
+  background-color: #17181d;
+  border: 1px solid #272931;
+}
+
+.x15-louver-grille {
+  background-color: #15161b;
+  border: 1px solid #090a0d;
+}
+
+.x15-cassette-red-door {
+  background-color: #5b110d;
+  border: 1.5px solid #4d1310;
+}
+
+.x15-cassette-red-lip {
+  background-color: #9e1812;
+  border-top: 1px solid rgba(255, 175, 155, 0.35);
+  border-bottom: 1px solid #2b0705;
+}
+
+.x15-key-chute {
+  background-color: #08090c;
+  border: 1px solid #040507;
+}
+
+.x15-piano-key {
+  background-color: #1b1c22;
+  color: #f0ece2;
+  border: 1px solid #050608;
+  border-radius: 2px;
+}
+
+.x15-piano-key:hover:not(:disabled) {
+  background-color: #24262e;
+}
+
+.x15-piano-key:active:not(:disabled),
+.x15-piano-key-pressed {
+  background-color: #14151a;
+}
+
+.x15-play-silver-tab {
+  background-color: #c8cdd6;
+}
+
+.x15-brand-strip {
+  background-color: #16171d;
+  border-top: 1px solid #2c2e38;
+  border-bottom: 1px solid #0a0b0e;
+}
+
+.x15-orange-badge {
+  background-color: #dd4620;
+  color: #160602;
+  border: 1px solid #f77857;
+}
+
+/* ─── CUTEC MR402 (1983): Taupe-Grey Brushed Steel, Mint-Emerald Channel Graphics, Cerulean Monitor/Master, Bronze Cassette Door & Rosewood Cheeks ─── */
+.chassis-cutec-mr402 {
+  --case-bg: #161412;
+  --case-shell: #68625b;
+  --case-header-bg: #3f3b36;
+  --case-cheek-cutec: #632d18;
+
+  --case-faceplate: #6d6760;
+  --case-faceplate-alt: #59544d;
+  --case-faceplate-header: #48433d;
+  --case-faceplate-header-ink: #f6f3eb;
+  --case-faceplate-stripe: #45c58d;
+  --case-face-ink: #f6f3eb;
+  --case-face-ink-muted: #dfd9cc;
+  --case-face-divider: rgba(255, 255, 255, 0.22);
+  --case-face-tint: rgba(20, 18, 16, 0.22);
+  --case-face-tint-soft: rgba(20, 18, 16, 0.14);
+  --case-face-tint-strong: rgba(14, 12, 10, 0.38);
+
+  --case-bridge: #5c5750;
+  --case-panel: #4c4741;
+  --case-panel-2: #332f2b;
+  --case-timeline-neutral: #262320;
+  --case-well: #151412;
+  --case-well-ink: #f6f3eb;
+  --case-well-muted: #c2bbb0;
+  --case-border: #2a2622;
+  --case-border-muted: rgba(246, 243, 235, 0.18);
+
+  --case-ink: #f6f3eb;
+  --case-ink-muted: #dfd9cc;
+
+  --case-accent: #f0701c;
+  --case-accent-ink: #1a0b02;
+  --case-accent-2: #639ce6;
+  --case-accent-2-ink: #0a1829;
+  --case-danger: #d93829;
+  --case-danger-ink: #fff6f5;
+  --case-ok: #45c58d;
+  --case-ok-ink: #072115;
+
+  --case-btn-bg: #45413b;
+  --case-btn-ink: #f6f3eb;
+  --case-btn-hover: #555049;
+  --case-btn-border: #23201c;
+  --case-btn-disabled-bg: #2f2c28;
+  --case-btn-disabled-ink: #948e84;
+
+  --case-select-bg: #3b3732;
+  --case-select-hover: #49443e;
+  --case-select-ink: #f6f3eb;
+  --case-select-border: #221f1c;
+  --case-select-bypass-bg: #2d2a26;
+  --case-select-bypass-hover: #38342f;
+  --case-select-bypass-ink: #cdc7ba;
+  --case-select-bypass-border: #221f1c;
+
+  --case-vu-frame: #ebe5d5;
+  --case-vu-bg: #f4eedb;
+  --case-vu-ink: #1b1712;
+  --case-vu-red: #d43222;
+
+  --case-knob-ring: #181715;
+  --case-knob-stroke: rgba(0, 0, 0, 0.92);
+  --case-knob-tick: #f1ede2;
+  --case-cap-silver: #ded9cd;
+  --case-cap-ivory: #efe5c8;
+  --case-cap-blue: #5f95db;
+  --case-cap-navy: #293e5c;
+  --case-cap-dark-blue: #3a5c84;
+  --case-cap-red: #cf3424;
+  --case-cap-amber: #f0701c;
+  --case-cap-dark-orange: #c95816;
+  --case-cap-grey: #8d867c;
+  --case-cap-light-grey: #c2bbb0;
+  --case-cap-green: #45c58d;
+  --case-cap-dark: #38342f;
+
+  --case-fader-slot: #141311;
+  --case-fader-cap: #3a3631;
+  --case-fader-cap-master: #3a3631;
+  --case-fader-line: #d8d0bf;
+  --case-fader-line-master: #d8d0bf;
+
+  --case-cassette-shell: #171614;
+  --case-cassette-label: #eee5d2;
+}
+
+.chassis-cutec-mr402 .machine-cheek {
+  background-color: var(--case-cheek-cutec);
+}
+
+.chassis-cutec-mr402 .machine-faceplate {
+  background-color: #67615a;
+}
+
+/* Stamped Top Chassis Ventilation Louvers (CUTEC / ARIA MR402) */
+.cutec-louver-grille {
+  background-color: #2b2824;
+  border-top: 1px solid rgba(0, 0, 0, 0.45);
+  border-bottom: 1px solid rgba(255, 248, 236, 0.16);
+}
+
+/* Brushed Taupe-Grey Channel Strip with Vivid Mint-Emerald Silkscreen Graphics (MR402) */
+.cutec-green-strip {
+  background-color: #666059;
+  border: 1.5px solid #45c58d;
+  color: #f6f3eb;
+  --case-face-ink: #f6f3eb;
+  --case-face-ink-muted: #e3ddd0;
+  --case-ink: #f6f3eb;
+  --case-ink-muted: #e3ddd0;
+  --case-knob-tick: #f6f3eb;
+  --case-border: #2a2622;
+}
+
+/* Signature Cerulean Sky-Blue Monitor / Master Section (MR402) */
+.cutec-violet-panel {
+  background-color: #645e57;
+  border: 1.5px solid #639ce6;
+  color: #f6f3eb;
+  --case-face-ink: #f6f3eb;
+  --case-face-ink-muted: #e3ddd0;
+  --case-ink: #f6f3eb;
+  --case-ink-muted: #e3ddd0;
+  --case-knob-tick: #f6f3eb;
+  --case-border: #2a2622;
+}
+
+.cutec-deck-plate {
+  background-color: #655f58;
+  border: 2px solid #45c58d;
+}
+
+/* Authentic Bronze-Anodized Cassette Door Frame (MR402) */
+.cutec-bronze-door {
+  background-color: #73583f;
+  border: 1.5px solid #2b2118;
+}
+
+/* Vertical Ladder Scale Silkscreen Behind Faders */
+.cutec-fader-ladder-green {
+  border-left: 3px solid #45c58d;
+  border-right: 3px solid #45c58d;
+}
+
+.cutec-fader-ladder-blue {
+  border-left: 3px solid #639ce6;
+  border-right: 3px solid #639ce6;
+}
+
+/* Brushed-Silver Mechanical Lever Transport Keys in Dark Vertical Slots */
+.cutec-transport-key {
+  background-color: #beb8ac;
+  color: #191613;
+  border: 1px solid #161412;
+  border-radius: 2px;
+}
+
+.cutec-transport-key:hover:not(:disabled) {
+  background-color: #ccc6ba;
+}
+
+.cutec-transport-key:active:not(:disabled),
+.cutec-transport-key-pressed {
+  background-color: #a39d91;
+}
+
+/* ============================================================================
+ * C.A.S.E. GLOBAL FX HARDWARE CONTROLS — SCOPED DEPTH & MATERIAL EXCEPTIONS
+ * Keeps the global reset in @layer base intact; applies subtle shadows, LED
+ * halos, recessed tracks, and short tactile transitions strictly inside FX
+ * control surfaces marked with .case-fx-hardware / .case-fx-*.
+ * ============================================================================ */
+
+.case-fx-surface {
+  position: relative;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -2px 5px rgba(0, 0, 0, 0.35),
+    0 14px 36px rgba(0, 0, 0, 0.62) !important;
+}
+
+.case-fx-surface[data-finish='brushed'] {
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.03) 0px,
+      rgba(255, 255, 255, 0.03) 1px,
+      rgba(0, 0, 0, 0.025) 1px,
+      rgba(0, 0, 0, 0.025) 3px
+    ),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.09) 0%, rgba(0, 0, 0, 0.14) 100%);
+}
+
+.case-fx-surface[data-finish='crinkle'] {
+  background-image:
+    radial-gradient(rgba(255, 255, 255, 0.045) 0.75px, transparent 0.75px),
+    radial-gradient(rgba(0, 0, 0, 0.28) 0.75px, transparent 0.75px);
+  background-size: 6px 6px, 5px 5px;
+  background-position: 0 0, 2.5px 2.5px;
+}
+
+.case-fx-surface[data-finish='enamel'] {
+  background-image: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0.03) 42%,
+    rgba(0, 0, 0, 0.14) 100%
+  );
+}
+
+.case-fx-surface[data-finish='hammertone'] {
+  background-image:
+    radial-gradient(circle at 20% 25%, rgba(255, 255, 255, 0.09) 0%, transparent 28%),
+    radial-gradient(circle at 75% 65%, rgba(0, 0, 0, 0.18) 0%, transparent 32%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(0, 0, 0, 0.16) 100%);
+}
+
+.case-fx-surface[data-finish='rack'] {
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(255, 255, 255, 0.018) 0px,
+      rgba(255, 255, 255, 0.018) 1px,
+      transparent 1px,
+      transparent 3px
+    ),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, rgba(0, 0, 0, 0.18) 100%);
+}
+
+.case-fx-surface[data-finish='bakelite'] {
+  background-image:
+    linear-gradient(180deg, rgba(255, 245, 224, 0.12) 0%, rgba(0, 0, 0, 0.18) 100%);
+}
+
+.case-fx-surface[data-finish='walnut'] {
+  background-image:
+    repeating-linear-gradient(
+      2deg,
+      rgba(40, 22, 10, 0.16) 0px,
+      rgba(40, 22, 10, 0.16) 2px,
+      transparent 2px,
+      transparent 7px
+    ),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(0, 0, 0, 0.24) 100%);
+}
+
+.case-fx-panel {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.28) !important;
+}
+
+.case-fx-well {
+  box-shadow:
+    inset 0 1px 4px rgba(0, 0, 0, 0.55),
+    0 1px 0 rgba(255, 255, 255, 0.08) !important;
+}
+
+.case-fx-screw {
+  width: 9px;
+  height: 9px;
+  border-radius: 9999px;
+  background-image: radial-gradient(circle at 35% 30%, #e7e5e0 0%, #9b9994 55%, #4a4845 100%);
+  border: 1px solid rgba(0, 0, 0, 0.65);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.45),
+    0 1px 1px rgba(0, 0, 0, 0.4) !important;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.case-fx-screw::before,
+.case-fx-screw::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  background-color: rgba(20, 20, 20, 0.72);
+  transform: translate(-50%, -50%) rotate(32deg);
+}
+
+.case-fx-screw::before {
+  width: 5px;
+  height: 1px;
+}
+
+.case-fx-screw::after {
+  width: 1px;
+  height: 5px;
+}
+
+.case-fx-led {
+  display: inline-block;
+  border-radius: 9999px;
+  border: 1px solid rgba(0, 0, 0, 0.7);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.65) !important;
+  transition: background-color 110ms ease-out, box-shadow 110ms ease-out !important;
+}
+
+.case-fx-led[data-on='true'] {
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.7),
+    0 0 6px var(--fx-led-glow, rgba(255, 68, 56, 0.8)),
+    0 0 12px var(--fx-led-glow, rgba(255, 68, 56, 0.35)) !important;
+}
+
+.case-fx-knob-outer {
+  box-shadow:
+    0 3px 6px rgba(0, 0, 0, 0.52),
+    0 1px 1px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18) !important;
+  transition: box-shadow 100ms ease-out !important;
+}
+
+.case-fx-knob-outer:focus-visible {
+  box-shadow:
+    0 0 0 2px var(--fx-focus-ring, #f59e0b),
+    0 3px 8px rgba(0, 0, 0, 0.55) !important;
+}
+
+.case-fx-knob-cap {
+  box-shadow:
+    inset 0 2px 3px rgba(255, 255, 255, 0.22),
+    inset 0 -3px 5px rgba(0, 0, 0, 0.45),
+    0 1px 2px rgba(0, 0, 0, 0.5) !important;
+}
+
+.case-fx-knob-cap[data-shape='fluted'] {
+  background-image: repeating-conic-gradient(
+    from 0deg,
+    rgba(255, 255, 255, 0.08) 0deg 6deg,
+    rgba(0, 0, 0, 0.16) 6deg 12deg
+  );
+}
+
+.case-fx-knob-cap[data-shape='metal'] {
+  background-image:
+    conic-gradient(
+      from 15deg,
+      rgba(255, 255, 255, 0.32),
+      rgba(0, 0, 0, 0.18),
+      rgba(255, 255, 255, 0.28),
+      rgba(0, 0, 0, 0.22),
+      rgba(255, 255, 255, 0.32)
+    );
+}
+
+.case-fx-knob-cap[data-shape='skirted'] {
+  box-shadow:
+    inset 0 0 0 3px rgba(0, 0, 0, 0.28),
+    inset 0 2px 4px rgba(255, 255, 255, 0.26),
+    0 2px 4px rgba(0, 0, 0, 0.52) !important;
+}
+
+.case-fx-knob-cap[data-shape='bakelite'] {
+  background-image: radial-gradient(
+    circle at 32% 28%,
+    rgba(255, 240, 210, 0.28) 0%,
+    rgba(0, 0, 0, 0.06) 52%,
+    rgba(0, 0, 0, 0.36) 100%
+  );
+}
+
+.case-fx-fader-slot {
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.8),
+    0 1px 0 rgba(255, 255, 255, 0.14) !important;
+}
+
+.case-fx-fader-cap {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    inset 0 -2px 3px rgba(0, 0, 0, 0.5),
+    0 2px 4px rgba(0, 0, 0, 0.55) !important;
+  transition: filter 90ms ease-out !important;
+}
+
+.case-fx-switch-well {
+  box-shadow:
+    inset 0 1px 3px rgba(0, 0, 0, 0.72),
+    0 1px 0 rgba(255, 255, 255, 0.14) !important;
+}
+
+.case-fx-switch-bat {
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.45),
+    0 2px 4px rgba(0, 0, 0, 0.65) !important;
+  transition: transform 110ms ease-out !important;
+}
+
+.case-fx-pushbtn {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    inset 0 -2px 3px rgba(0, 0, 0, 0.42),
+    0 2px 3px rgba(0, 0, 0, 0.45) !important;
+  transition: background-color 100ms ease-out, transform 80ms ease-out, box-shadow 100ms ease-out !important;
+}
+
+.case-fx-pushbtn:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.55),
+    0 0 0 rgba(0, 0, 0, 0) !important;
+}
+
+.case-fx-pushbtn[aria-pressed='true'] {
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.35),
+    0 0 8px var(--fx-btn-glow, rgba(255, 165, 0, 0.32)) !important;
+}
+
+.case-fx-pushbtn:focus-visible,
+.case-fx-switch-btn:focus-visible,
+.case-fx-fader-track:focus-visible {
+  outline: 2px solid var(--fx-focus-ring, #f59e0b);
+  outline-offset: 2px;
+}
+
+.case-fx-footswitch {
+  background-image: radial-gradient(circle at 35% 30%, #f1f0ec 0%, #a8a6a1 45%, #5b5955 100%);
+  box-shadow:
+    inset 0 1px 2px rgba(255, 255, 255, 0.65),
+    0 2px 4px rgba(0, 0, 0, 0.6),
+    0 0 0 2px rgba(0, 0, 0, 0.55) !important;
+  transition: transform 80ms ease-out !important;
+}
+
+.case-fx-footswitch:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.case-fx-silkscreen {
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.45) !important;
+}
+

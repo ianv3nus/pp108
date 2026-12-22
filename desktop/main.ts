@@ -1,0 +1,312 @@
+import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const APP_ID = 'com.teac144.autonomo';
+const APP_NAME = 'TEAC 144 Autónomo';
+const APP_SCHEME = 'app';
+const APP_HOST = 'teac144';
+const APP_ORIGIN = `${APP_SCHEME}://${APP_HOST}`;
+const APP_ENTRY_URL = `${APP_ORIGIN}/index.html`;
+
+const ALLOWED_AUDIO_MIDI_PERMISSIONS = new Set<string>([
+  'media',
+  'audioCapture',
+  'mediaKeySystem',
+  'midi',
+  'midiSysex',
+]);
+
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.cjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain; charset=utf-8',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.wav': 'audio/wav',
+  '.mp3': 'audio/mpeg',
+  '.flac': 'audio/flac',
+};
+
+// Debe ejecutarse antes de app.whenReady(): evita el bloqueo CORS de origin 'null'
+// que Chromium aplica a ES modules, CSS y AudioWorklet sobre file://, sin usar servidores locales.
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: APP_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+]);
+
+app.setName(APP_NAME);
+app.setAppUserModelId(APP_ID);
+
+// Permite inicializar Web Audio y AudioWorklet sin bloqueos de política de autoplay en escritorio.
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
+function getDevServerUrl(): string | null {
+  if (app.isPackaged) {
+    return null;
+  }
+  const raw = process.env.TEAC144_DEV_URL?.trim();
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed = new URL(raw);
+    if (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function resolveDistDir(): string {
+  return path.join(app.getAppPath(), 'dist');
+}
+
+function resolveSafeDistFile(distDir: string, requestUrl: string): string | null {
+  let pathname: string;
+  try {
+    const parsed = new URL(requestUrl);
+    if (parsed.protocol !== `${APP_SCHEME}:` || parsed.host !== APP_HOST) {
+      return null;
+    }
+    pathname = decodeURIComponent(parsed.pathname);
+  } catch {
+    return null;
+  }
+  const relative = pathname.replace(/^\/+/, '') || 'index.html';
+  const normalizedDist = path.resolve(distDir);
+  const resolved = path.resolve(normalizedDist, relative);
+  const relCheck = path.relative(normalizedDist, resolved);
+  if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+    return null;
+  }
+  return resolved;
+}
+
+function registerDistProtocol(distDir: string): void {
+  protocol.handle(APP_SCHEME, async (request) => {
+    const targetPath = resolveSafeDistFile(distDir, request.url);
+    if (!targetPath) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    try {
+      const data = await fs.promises.readFile(targetPath);
+      const ext = path.extname(targetPath).toLowerCase();
+      const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
+      return new Response(new Uint8Array(data), {
+        status: 200,
+        headers: {
+          'Content-Type': contentType,
+          'Cache-Control': 'no-cache',
+        },
+      });
+    } catch {
+      return new Response('Not Found', { status: 404 });
+    }
+  });
+}
+
+function isAllowedAppOrigin(requestingUrl: string, devServerUrl: string | null): boolean {
+  if (!requestingUrl) {
+    return true;
+  }
+  try {
+    const origin = new URL(requestingUrl).origin;
+    if (origin === APP_ORIGIN) {
+      return true;
+    }
+    if (devServerUrl && origin === new URL(devServerUrl).origin) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function configurePermissions(devServerUrl: string | null): void {
+  const defaultSession = session.defaultSession;
+
+  defaultSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin, details) => {
+    if (!isAllowedAppOrigin(requestingOrigin, devServerUrl)) {
+      return false;
+    }
+    if (!ALLOWED_AUDIO_MIDI_PERMISSIONS.has(permission)) {
+      return false;
+    }
+    if (permission === 'media' && details && 'mediaType' in details && details.mediaType === 'video') {
+      return false;
+    }
+    return true;
+  });
+
+  defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const requestingUrl = details.requestingUrl || webContents.getURL();
+    if (!isAllowedAppOrigin(requestingUrl, devServerUrl)) {
+      callback(false);
+      return;
+    }
+    if (!ALLOWED_AUDIO_MIDI_PERMISSIONS.has(permission)) {
+      callback(false);
+      return;
+    }
+    if (permission === 'media' && 'mediaTypes' in details && Array.isArray(details.mediaTypes)) {
+      const onlyAudio = details.mediaTypes.length === 0 || details.mediaTypes.every((t) => t === 'audio');
+      callback(onlyAudio);
+      return;
+    }
+    callback(true);
+  });
+
+  defaultSession.setDevicePermissionHandler((details) => {
+    if (!isAllowedAppOrigin(details.origin, devServerUrl)) {
+      return false;
+    }
+    return details.deviceType !== 'hid' && details.deviceType !== 'usb';
+  });
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.removeHandler('teac144:get-runtime-info');
+  ipcMain.handle('teac144:get-runtime-info', () => ({
+    appName: APP_NAME,
+    appVersion: app.getVersion(),
+    electronVersion: process.versions.electron,
+    platform: process.platform,
+    arch: process.arch,
+    isPackaged: app.isPackaged,
+  }));
+}
+
+let mainWindow: BrowserWindow | null = null;
+
+function createMainWindow(): BrowserWindow {
+  const devServerUrl = getDevServerUrl();
+  const preloadPath = path.join(__dirname, 'preload.cjs');
+
+  const win = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 1024,
+    minHeight: 680,
+    title: APP_NAME,
+    backgroundColor: '#111215',
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      preload: preloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      backgroundThrottling: false,
+    },
+  });
+
+  win.once('ready-to-show', () => {
+    win.show();
+  });
+
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    if (!isAllowedAppOrigin(targetUrl, devServerUrl)) {
+      event.preventDefault();
+    }
+  });
+
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+    if (errorCode === -3) {
+      return;
+    }
+    dialog.showErrorBox(
+      APP_NAME,
+      `No se pudo cargar la aplicación (${errorCode}: ${errorDescription}).\nOrigen: ${validatedURL}`
+    );
+  });
+
+  win.on('closed', () => {
+    mainWindow = null;
+  });
+
+  if (devServerUrl) {
+    void win.loadURL(devServerUrl);
+  } else {
+    const distDir = resolveDistDir();
+    const distIndexPath = path.join(distDir, 'index.html');
+    if (!fs.existsSync(distIndexPath)) {
+      dialog.showErrorBox(
+        APP_NAME,
+        `No se encontró el archivo compilado dist/index.html en:\n${distIndexPath}`
+      );
+      app.quit();
+      return win;
+    }
+    void win.loadURL(APP_ENTRY_URL);
+  }
+
+  mainWindow = win;
+  return win;
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow) {
+      return;
+    }
+    if (mainWindow.isMinimized()) {
+      mainWindow.restore();
+    }
+    mainWindow.focus();
+  });
+
+  app.whenReady().then(() => {
+    const devServerUrl = getDevServerUrl();
+    if (!devServerUrl) {
+      registerDistProtocol(resolveDistDir());
+    }
+    configurePermissions(devServerUrl);
+    registerIpcHandlers();
+    createMainWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createMainWindow();
+      }
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit();
+    }
+  });
+}

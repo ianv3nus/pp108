@@ -1,0 +1,52 @@
+{
+  "name": "teac-144-autonomo",
+  "private": true,
+  "version": "1.0.0",
+  "description": "TEAC 144 Autónomo — Emulador de portaestudio analógico de 4 pistas en casete",
+  "main": "desktop/dist/main.cjs",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port=3000 --host=0.0.0.0",
+    "dev:web": "vite --port=3000 --host=0.0.0.0",
+    "dev:electron": "node desktop/scripts/dev-electron.mjs",
+    "build": "vite build",
+    "build:web": "node desktop/scripts/build-web.mjs",
+    "build:desktop": "node desktop/scripts/build-desktop.mjs",
+    "build:app": "npm run build:web && npm run build:desktop",
+    "dist:win:nsis": "npm run build:app && electron-builder --win nsis --x64 --config electron-builder.yml",
+    "dist:win:portable": "npm run build:app && electron-builder --win portable --x64 --config electron-builder.yml",
+    "dist:win": "npm run build:app && electron-builder --win nsis portable --x64 --config electron-builder.yml",
+    "check:desktop": "node desktop/scripts/verify-desktop.mjs",
+    "preview": "vite preview",
+    "clean": "rm -rf dist desktop/dist release server.js",
+    "lint": "tsc --noEmit",
+    "lint:desktop": "tsc -p desktop/tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@google/genai": "^2.4.0",
+    "@tailwindcss/vite": "^4.3.3",
+    "@vitejs/plugin-react": "^6.1.1",
+    "@wasm-audio-decoders/flac": "^0.2.12",
+    "dotenv": "^17.2.3",
+    "express": "^4.21.2",
+    "lucide-react": "^0.546.0",
+    "mpg123-decoder": "^1.0.3",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "vite": "^8.3.0",
+    "wasm-media-encoders": "^0.7.0"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.25.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2"
+  }
+}

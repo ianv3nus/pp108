@@ -1,0 +1,6 @@
+{
+  "name": "TEAC 144 Autónomo",
+  "description": "TEAC 144 Autónomo — Emulador interactivo de portaestudios analógicos de 4 pistas en casete (TEAC 144 (1979) y TASCAM 244 (1982)).",
+  "requestFramePermissions": ["microphone", "display-capture"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

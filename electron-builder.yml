@@ -1,0 +1,53 @@
+appId: com.teac144.autonomo
+productName: TEAC 144 Autónomo
+copyright: TEAC 144 Autónomo
+
+directories:
+  output: release
+
+asar: true
+npmRebuild: false
+buildDependenciesFromSource: false
+compression: maximum
+
+files:
+  - dist/**/*
+  - desktop/dist/**/*
+  - package.json
+  - "!src/**"
+  - "!docs/**"
+  - "!public/**"
+  - "!desktop/*.ts"
+  - "!desktop/scripts/**"
+  - "!desktop/tsconfig.json"
+  - "!tsconfig.json"
+  - "!vite.config.ts"
+  - "!.env*"
+  - "!metadata.json"
+  - "!bun.lock"
+  - "!node_modules/**"
+
+win:
+  executableName: TEAC144
+  verifyUpdateCodeSignature: false
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  artifactName: TEAC144_SETUP.exe
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: TEAC 144 Autónomo
+  deleteAppDataOnUninstall: false
+
+portable:
+  artifactName: TEAC144_PORTABLE.exe
