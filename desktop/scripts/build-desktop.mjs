@@ -46,4 +46,19 @@ await esbuild.build({
   minify: false,
 });
 
-console.log('[build-desktop] Built desktop/dist/main.cjs and desktop/dist/preload.cjs');
+await esbuild.build({
+  entryPoints: [path.join(desktopDir, 'asioDspWorker.ts')],
+  outfile: path.join(outDir, 'asioDspWorker.cjs'),
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: ['node22'],
+  external: ['electron'],
+  sourcemap: false,
+  minify: false,
+  define: {
+    'process.env.NODE_ENV': JSON.stringify('production'),
+  },
+});
+
+console.log('[build-desktop] Built desktop/dist/main.cjs, preload.cjs, and asioDspWorker.cjs');

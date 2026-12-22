@@ -30,7 +30,7 @@ export type NativeAudioLifecycleState =
   | 'disconnected'
   | 'error';
 
-export type NativeBufferFramesOption = 32 | 64 | 128 | 256;
+export type NativeBufferFramesOption = 32 | 64 | 128 | 256 | 512 | 1024;
 
 export type NativeDspExecutionLocation =
   | 'dedicated-dsp-worker-thread'
@@ -176,6 +176,9 @@ export interface NativeLoopbackProbeResponse {
   emitStartSampleIndex: number;
   underrunsDuringProbe: number;
   overrunsDuringProbe: number;
+  activeCaptureQueueFrames?: number;
+  activeRenderQueueFrames?: number;
+  measurementScope?: string;
   error?: string;
 }
 
@@ -200,6 +203,15 @@ export interface CaseNativeAudioBridgeGlobal {
   sendDspMessage?(msg: WorkletInboundMessage): void;
   onDspOutbound?(listener: (msg: WorkletOutboundMessage) => void): () => void;
   onStatusChange?(listener: (status: NativeAudioEngineStatus) => void): () => void;
+  getHostInfo?(): Promise<{
+    platform: HostAudioPlatform;
+    arch: string;
+    buildPlatformSupported: boolean;
+    asioSdkCompiled: boolean;
+    unavailableReason: string | null;
+    candidateBufferSizes: number[];
+  }>;
+  openControlPanel?(): Promise<NativeAudioStartResult>;
   runNativeLoopbackProbe?(
     params: NativeLoopbackProbeRequest
   ): Promise<NativeLoopbackProbeResponse>;

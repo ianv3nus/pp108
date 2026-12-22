@@ -12,6 +12,7 @@
     "build": "vite build",
     "build:web": "node desktop/scripts/build-web.mjs",
     "build:desktop": "node desktop/scripts/build-desktop.mjs",
+    "build:asio": "node native/asio/scripts/build-asio.mjs",
     "build:app": "npm run build:web && npm run build:desktop",
     "dist:win:nsis": "npm run build:app && electron-builder --win nsis --x64 --config electron-builder.yml --publish never",
     "dist:win:portable": "npm run build:app && electron-builder --win portable --x64 --config electron-builder.yml --publish never",

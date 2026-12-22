@@ -4,7 +4,7 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "lib": ["ES2022", "DOM"],
-    "types": ["node"],
+    "types": ["node", "vite/client"],
     "strict": true,
     "skipLibCheck": true,
     "esModuleInterop": true,
@@ -13,6 +13,9 @@
   },
   "include": [
     "./main.ts",
-    "./preload.ts"
+    "./preload.ts",
+    "./asioManager.ts",
+    "./asioDspWorker.ts",
+    "./asioSharedLayout.ts"
   ]
 }

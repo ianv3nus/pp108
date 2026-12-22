@@ -21,6 +21,7 @@ assert.ok(pkg.devDependencies?.['electron-builder'], 'electron-builder must be i
 // 2. Desktop bundles exist and enforce security
 assert.ok(fs.existsSync(mainBundlePath), 'Missing desktop/dist/main.cjs');
 assert.ok(fs.existsSync(preloadBundlePath), 'Missing desktop/dist/preload.cjs');
+assert.ok(fs.existsSync(path.join(rootDir, 'desktop', 'dist', 'asioDspWorker.cjs')), 'Missing desktop/dist/asioDspWorker.cjs');
 const mainCode = fs.readFileSync(mainBundlePath, 'utf8');
 const preloadCode = fs.readFileSync(preloadBundlePath, 'utf8');
 assert.ok(/contextIsolation:\s*true/.test(mainCode), 'main.cjs must set contextIsolation: true');
@@ -37,6 +38,7 @@ assert.ok(!/new URL\([^)]+\)\.origin/.test(mainCode), 'main.cjs must not use new
 assert.ok(!/\/app\/applet/.test(mainCode), 'main.cjs must not contain local dev path /app/applet');
 assert.ok(!/\/app\/applet/.test(preloadCode), 'preload.cjs must not contain local dev path /app/applet');
 assert.ok(/exposeInMainWorld\(["']teac144Desktop["']/.test(preloadCode), 'preload.cjs must expose teac144Desktop bridge');
+assert.ok(/exposeInMainWorld\(["']__CASE_NATIVE_AUDIO_BRIDGE__["']/.test(preloadCode), 'preload.cjs must expose __CASE_NATIVE_AUDIO_BRIDGE__ bridge');
 assert.ok(!/\b(fs|child_process|net|http|https)\b/.test(preloadCode), 'preload.cjs must not expose Node IO modules');
 
 // 3. dist/index.html uses relative URLs only

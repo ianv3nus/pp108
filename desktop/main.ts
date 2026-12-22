@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DesktopAsioManager } from './asioManager';
 
 const APP_ID = 'com.teac144.autonomo';
 const APP_NAME = 'TEAC 144 Autónomo';
@@ -215,6 +216,26 @@ function configurePermissions(devServerUrl: string | null): void {
   });
 }
 
+let asioManager: DesktopAsioManager | null = null;
+
+function ensureAsioManager(): DesktopAsioManager {
+  if (!asioManager) {
+    asioManager = new DesktopAsioManager(app.getAppPath(), process.resourcesPath, {
+      onDspOutbound: (msg) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('teac144:asio:dsp-outbound', msg);
+        }
+      },
+      onStatusChange: (status) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('teac144:asio:status', status);
+        }
+      },
+    });
+  }
+  return asioManager;
+}
+
 function registerIpcHandlers(): void {
   ipcMain.removeHandler('teac144:get-runtime-info');
   ipcMain.handle('teac144:get-runtime-info', () => ({
@@ -225,6 +246,52 @@ function registerIpcHandlers(): void {
     arch: process.arch,
     isPackaged: app.isPackaged,
   }));
+
+  const channels = [
+    'teac144:asio:host-info',
+    'teac144:asio:enumerate',
+    'teac144:asio:capabilities',
+    'teac144:asio:status',
+    'teac144:asio:start',
+    'teac144:asio:stop',
+    'teac144:asio:recover',
+    'teac144:asio:control-panel',
+    'teac144:asio:loopback-probe',
+  ];
+  for (const ch of channels) {
+    ipcMain.removeHandler(ch);
+  }
+  ipcMain.removeAllListeners('teac144:asio:dsp-inbound');
+
+  ipcMain.handle('teac144:asio:host-info', () => ensureAsioManager().getHostInfo());
+  ipcMain.handle('teac144:asio:enumerate', () => ensureAsioManager().enumerateDevices());
+  ipcMain.handle('teac144:asio:capabilities', () => ensureAsioManager().getCapabilities());
+  ipcMain.handle('teac144:asio:status', () => ensureAsioManager().getStatus());
+  ipcMain.handle(
+    'teac144:asio:start',
+    (_event, config: { deviceId?: string; sampleRateHz: number; preferredBufferFrames: number; channelCount?: number }) =>
+      ensureAsioManager().configureAndStart(config)
+  );
+  ipcMain.handle('teac144:asio:stop', () => ensureAsioManager().stopStream());
+  ipcMain.handle('teac144:asio:recover', () => ensureAsioManager().recoverDevice());
+  ipcMain.handle('teac144:asio:control-panel', () => ensureAsioManager().openControlPanel());
+  ipcMain.handle(
+    'teac144:asio:loopback-probe',
+    (
+      _event,
+      req: {
+        inputChannelIndex: number;
+        outputChannelIndex: number;
+        probeSignal: Float32Array;
+        sampleRateHz: number;
+        preSilenceSamples: number;
+        totalCaptureSamples: number;
+      }
+    ) => ensureAsioManager().runNativeLoopbackProbe(req)
+  );
+  ipcMain.on('teac144:asio:dsp-inbound', (_event, msg: unknown) => {
+    ensureAsioManager().sendDspMessage(msg);
+  });
 }
 
 let mainWindow: BrowserWindow | null = null;
@@ -326,6 +393,11 @@ if (!gotSingleInstanceLock) {
         createMainWindow();
       }
     });
+  });
+
+  app.on('before-quit', () => {
+    asioManager?.dispose();
+    asioManager = null;
   });
 
   app.on('window-all-closed', () => {

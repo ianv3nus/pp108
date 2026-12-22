@@ -790,9 +790,20 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
                     }
                     className="px-2 py-1 rounded-[2px] border border-[var(--case-border-muted)] bg-[var(--case-panel)] text-[11px] font-mono tabular-nums"
                   >
-                    <option value={64}>64 samples (~1.33 ms / bloque @ 48 kHz)</option>
-                    <option value={128}>128 samples (~2.67 ms / bloque @ 48 kHz)</option>
-                    <option value={256}>256 samples (~5.33 ms / bloque @ 48 kHz)</option>
+                    {([32, 64, 128, 256, 512, 1024] as const).map((sz) => {
+                      const selectedDev = nativeDevices.find((d) => d.id === nativeDeviceId);
+                      const supported =
+                        !selectedDev ||
+                        selectedDev.supportedBufferFrames.length === 0 ||
+                        selectedDev.supportedBufferFrames.includes(sz);
+                      const blockMs = ((sz / 48000) * 1000).toFixed(2);
+                      return (
+                        <option key={sz} value={sz} disabled={!supported}>
+                          {sz} samples (~{blockMs} ms / bloque @ 48 kHz)
+                          {!supported ? ' [no admitido]' : ''}
+                        </option>
+                      );
+                    })}
                   </select>
                 </label>
               </div>
