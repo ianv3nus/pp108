@@ -901,7 +901,90 @@ std::string readCwErrorMessage(cwASIODriver* drv) {
 }
 
 class Win32CwAsioHost;
-static std::atomic<Win32CwAsioHost*> g_activeWin32CwAsioHost{nullptr};
+
+// Process-lifetime trivially destructible callback gate.
+// Eliminates TOCTOU / use-after-free between cwASIO C callbacks (which have no userData)
+// and Win32CwAsioHost teardown without mutexes, allocations, or blocking in RT threads.
+struct CwCallbackGate {
+  static constexpr std::uint64_t kAcceptingBit = std::uint64_t{1} << 63;
+  static constexpr std::uint64_t kCountMask = kAcceptingBit - 1;
+
+  std::atomic<std::uint64_t> state{0};         // bit 63: accepting; bits 0..62: active callbacks
+  std::atomic<Win32CwAsioHost*> host{nullptr}; // alive while (state & kAcceptingBit) != 0 or caller holds ticket
+
+  // Called strictly on the STA control thread (never in audio callbacks).
+  void drain() noexcept {
+    std::uint32_t spins = 0;
+    while ((state.load(std::memory_order_acquire) & kCountMask) != 0) {
+      if (++spins < 64) {
+        YieldProcessor();
+      } else {
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+      }
+    }
+  }
+
+  // Called strictly on the STA control thread before createBuffers().
+  bool publish(Win32CwAsioHost* h) noexcept {
+    Win32CwAsioHost* expected = nullptr;
+    if (!host.compare_exchange_strong(expected, h, std::memory_order_acq_rel)) {
+      return false;
+    }
+    // Ensure any late rejected callback ticket has released before reopening the gate.
+    drain();
+    state.fetch_or(kAcceptingBit, std::memory_order_acq_rel);
+    return true;
+  }
+
+  // Called strictly on the STA control thread before stop()/disposeBuffers()/cwASIOunload().
+  void revokeAndDrain(Win32CwAsioHost* h) noexcept {
+    if (host.load(std::memory_order_acquire) != h) {
+      return;
+    }
+    // 1. Atomically reject all future callback entries.
+    state.fetch_and(~kAcceptingBit, std::memory_order_acq_rel);
+    // 2. Wait for every in-flight callback that acquired h to complete and release its ticket.
+    drain();
+    // 3. Zero callbacks hold h and no new callback can acquire h.
+    Win32CwAsioHost* expected = h;
+    host.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+  }
+};
+
+// Wait-free RAII ticket for cwASIO callbacks: zero mutex, zero alloc, zero blocking.
+class ScopedCwHostGuard {
+ public:
+  explicit ScopedCwHostGuard(CwCallbackGate& gate) noexcept : gate_(gate) {
+    const std::uint64_t prev = gate_.state.fetch_add(1, std::memory_order_acq_rel);
+    if ((prev & CwCallbackGate::kAcceptingBit) == 0) {
+      gate_.state.fetch_sub(1, std::memory_order_release);
+      return;
+    }
+    Win32CwAsioHost* candidate = gate_.host.load(std::memory_order_acquire);
+    if (!candidate) {
+      gate_.state.fetch_sub(1, std::memory_order_release);
+      return;
+    }
+    host_ = candidate;
+  }
+
+  ~ScopedCwHostGuard() noexcept {
+    if (host_) {
+      gate_.state.fetch_sub(1, std::memory_order_release);
+    }
+  }
+
+  ScopedCwHostGuard(const ScopedCwHostGuard&) = delete;
+  ScopedCwHostGuard& operator=(const ScopedCwHostGuard&) = delete;
+
+  Win32CwAsioHost* get() const noexcept { return host_; }
+
+ private:
+  CwCallbackGate& gate_;
+  Win32CwAsioHost* host_ = nullptr;
+};
+
+static CwCallbackGate g_cwCallbackGate{};
 
 class Win32CwAsioHost final : public IAsioHost {
  public:
@@ -1099,6 +1182,10 @@ class Win32CwAsioHost final : public IAsioHost {
 
   // Called strictly from ASIO driver's realtime thread. Zero alloc, zero lock, zero IPC, zero V8.
   void onBufferSwitch(long doubleBufferIndex, cwASIOBool /*directProcess*/) noexcept {
+    if (!rtBufferSwitchEnabled_.load(std::memory_order_acquire)) {
+      return;
+    }
+
     const std::size_t idx = (doubleBufferIndex == 0) ? 0 : 1;
     const std::uint32_t frames = activeBufferFrames_;
     const std::uint32_t inCount = activeInputChannels_;
@@ -1123,8 +1210,11 @@ class Win32CwAsioHost final : public IAsioHost {
         outCount,
         frames);
 
-    if (usesOutputReady_ && driver_ && driver_->lpVtbl && driver_->lpVtbl->outputReady) {
-      driver_->lpVtbl->outputReady(driver_);
+    if (rtUsesOutputReady_.load(std::memory_order_acquire)) {
+      cwASIODriver* rtDrv = rtDriver_.load(std::memory_order_acquire);
+      if (rtDrv && rtDrv->lpVtbl && rtDrv->lpVtbl->outputReady) {
+        rtDrv->lpVtbl->outputReady(rtDrv);
+      }
     }
   }
 
@@ -1165,27 +1255,31 @@ class Win32CwAsioHost final : public IAsioHost {
   }
 
  private:
-  static void sBufferSwitch(long doubleBufferIndex, cwASIOBool directProcess) {
-    if (auto* host = g_activeWin32CwAsioHost.load(std::memory_order_acquire)) {
+  static void sBufferSwitch(long doubleBufferIndex, cwASIOBool directProcess) noexcept {
+    ScopedCwHostGuard guard(g_cwCallbackGate);
+    if (auto* host = guard.get()) {
       host->onBufferSwitch(doubleBufferIndex, directProcess);
     }
   }
 
-  static cwASIOTime* sBufferSwitchTimeInfo(cwASIOTime* params, long doubleBufferIndex, cwASIOBool directProcess) {
-    if (auto* host = g_activeWin32CwAsioHost.load(std::memory_order_acquire)) {
+  static cwASIOTime* sBufferSwitchTimeInfo(cwASIOTime* params, long doubleBufferIndex, cwASIOBool directProcess) noexcept {
+    ScopedCwHostGuard guard(g_cwCallbackGate);
+    if (auto* host = guard.get()) {
       host->onBufferSwitch(doubleBufferIndex, directProcess);
     }
     return params;
   }
 
-  static void sSampleRateDidChange(cwASIOSampleRate /*sRate*/) {
-    if (auto* host = g_activeWin32CwAsioHost.load(std::memory_order_acquire)) {
+  static void sSampleRateDidChange(cwASIOSampleRate /*sRate*/) noexcept {
+    ScopedCwHostGuard guard(g_cwCallbackGate);
+    if (auto* host = guard.get()) {
       host->pipeline_.notifyResetRequested();
     }
   }
 
-  static long sAsioMessage(long selector, long value, void* message, double* opt) {
-    if (auto* host = g_activeWin32CwAsioHost.load(std::memory_order_acquire)) {
+  static long sAsioMessage(long selector, long value, void* message, double* opt) noexcept {
+    ScopedCwHostGuard guard(g_cwCallbackGate);
+    if (auto* host = guard.get()) {
       return host->onAsioMessage(selector, value, message, opt);
     }
     return 0;
@@ -1393,8 +1487,20 @@ class Win32CwAsioHost final : public IAsioHost {
     callbacks_.asioMessage = &Win32CwAsioHost::sAsioMessage;
     callbacks_.bufferSwitchTimeInfo = &Win32CwAsioHost::sBufferSwitchTimeInfo;
 
+    rtBufferSwitchEnabled_.store(false, std::memory_order_release);
+    rtUsesOutputReady_.store(false, std::memory_order_release);
+    rtDriver_.store(nullptr, std::memory_order_release);
+
+    if (!g_cwCallbackGate.publish(this)) {
+      cwASIOunload(drv);
+      res.ok = false;
+      res.error = "Ya existe otra instancia activa del backend cwASIO en este proceso.";
+      setState("error", res.error);
+      res.status = buildStatusSnapshot();
+      return res;
+    }
+
     driver_ = drv;
-    g_activeWin32CwAsioHost.store(this, std::memory_order_release);
 
     if (!drv->lpVtbl->createBuffers) {
       stopAndDisposeDriverOnSta();
@@ -1444,7 +1550,10 @@ class Win32CwAsioHost final : public IAsioHost {
       rtOutputBuffers_[ch][1] = bufferInfos_[idx].buffers[1];
     }
 
-    usesOutputReady_ = (drv->lpVtbl->outputReady && drv->lpVtbl->outputReady(drv) == ASE_OK);
+    const bool usesOutputReady =
+        (drv->lpVtbl->outputReady && drv->lpVtbl->outputReady(drv) == ASE_OK);
+    rtUsesOutputReady_.store(usesOutputReady, std::memory_order_release);
+    rtDriver_.store(drv, std::memory_order_release);
 
     long inLatSamples = 0, outLatSamples = 0;
     const bool hasLat = (drv->lpVtbl->getLatencies &&
@@ -1486,6 +1595,8 @@ class Win32CwAsioHost final : public IAsioHost {
     pipeline_.resetCounters();
     pipeline_.primeRenderSilence(chosenBuffer * 2);
     pipeline_.setRunning(true);
+    // Publish RT mirror fields via release semantics strictly before drv->start().
+    rtBufferSwitchEnabled_.store(true, std::memory_order_release);
 
     const cwASIOError startErr = drv->lpVtbl->start
         ? drv->lpVtbl->start(drv)
@@ -1521,7 +1632,15 @@ class Win32CwAsioHost final : public IAsioHost {
   }
 
   void stopAndDisposeDriverOnSta() {
+    // 1. Stop new audio processing and close callback gate BEFORE stop()/disposeBuffers()/unload.
+    //    This guarantees zero callbacks are in flight inside `this` (including outputReady() and
+    //    DMA buffer accesses) and avoids deadlock if a driver calls back synchronously during stop().
+    rtBufferSwitchEnabled_.store(false, std::memory_order_release);
     pipeline_.setRunning(false);
+    g_cwCallbackGate.revokeAndDrain(this);
+    rtUsesOutputReady_.store(false, std::memory_order_release);
+    rtDriver_.store(nullptr, std::memory_order_release);
+
     if (driver_) {
       if (driver_->lpVtbl && driver_->lpVtbl->stop) {
         driver_->lpVtbl->stop(driver_);
@@ -1529,12 +1648,6 @@ class Win32CwAsioHost final : public IAsioHost {
       if (driver_->lpVtbl && driver_->lpVtbl->disposeBuffers) {
         driver_->lpVtbl->disposeBuffers(driver_);
       }
-    }
-    // Clear active host pointer after stop()/disposeBuffers() so in-flight RT callbacks complete safely,
-    // and strictly before cwASIOunload() releases the driver on this STA thread.
-    Win32CwAsioHost* expected = this;
-    g_activeWin32CwAsioHost.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
-    if (driver_) {
       cwASIOunload(driver_);
       driver_ = nullptr;
     }
@@ -1542,7 +1655,6 @@ class Win32CwAsioHost final : public IAsioHost {
     activeBufferFrames_ = 0;
     activeInputChannels_ = 0;
     activeOutputChannels_ = 0;
-    usesOutputReady_ = false;
     std::lock_guard<std::mutex> lock(stateMutex_);
     hasActiveCaps_ = false;
   }
@@ -1604,11 +1716,13 @@ class Win32CwAsioHost final : public IAsioHost {
   std::vector<std::uint32_t> activeSupportedBuffers_;
   AsioStartRequest lastStartRequest_{};
 
-  // Realtime callback mirrors (written before drv->start(), read-only in RT thread)
+  // Realtime callback mirrors (written before rtBufferSwitchEnabled_=true, read-only in RT thread)
   std::uint32_t activeBufferFrames_ = 0;
   std::uint32_t activeInputChannels_ = 0;
   std::uint32_t activeOutputChannels_ = 0;
-  bool usesOutputReady_ = false;
+  std::atomic<bool> rtBufferSwitchEnabled_{false};
+  std::atomic<bool> rtUsesOutputReady_{false};
+  std::atomic<cwASIODriver*> rtDriver_{nullptr};
   void* rtInputBuffers_[kMaxIoChannels][2] = {};
   void* rtOutputBuffers_[kMaxIoChannels][2] = {};
   SampleFormat rtInputFormats_[kMaxIoChannels] = {};

@@ -1,13 +1,13 @@
-name: Build ASIO Native Addon (Windows x64)
+name: Build ASIO Native Addon (Windows x64 / cwASIO)
 
 on:
   workflow_dispatch:
-    inputs:
-      allow_without_sdk:
-        description: "Permitir compilar sin Steinberg ASIO SDK (solo prueba de ABI Electron/MSVC; asioSdkCompiled=false)"
-        required: false
-        type: boolean
-        default: false
+  push:
+    branches:
+      - main
+    paths:
+      - "native/asio/**"
+      - ".github/workflows/build-asio-windows.yml"
 
 permissions:
   contents: read
@@ -15,11 +15,12 @@ permissions:
 env:
   EXPECTED_ELECTRON_VERSION: "45.8.2"
   EXPECTED_NAPI_MIN_VERSION: "8"
-  ASIO_SDK_ARCHIVE_NAME: "asiosdk.zip"
+  ASIO_BACKEND: "cwasio"
+  CWASIO_COMMIT: "a7f1080f3b38df6cd750ffc042f883a24d17ad5d"
 
 jobs:
   build-asio-windows-x64:
-    name: Compile & Verify teac144_asio.node (Windows x64 / Electron 45.8.2 / N-API v8)
+    name: Compile & Verify teac144_asio.node (Windows x64 / cwASIO / Electron 45.8.2 / N-API v8)
     runs-on: windows-latest
     defaults:
       run:
@@ -75,6 +76,7 @@ jobs:
           $vcToolsRoot = Join-Path $vsPath 'VC\Tools\MSVC'
           $vcVer = (Get-ChildItem -Path $vcToolsRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1).Name
           $clExe = Join-Path $vcToolsRoot "$vcVer\bin\Hostx64\x64\cl.exe"
+          $dumpbinExe = Join-Path $vcToolsRoot "$vcVer\bin\Hostx64\x64\dumpbin.exe"
           if (-not (Test-Path -Path $clExe -PathType Leaf)) {
             Write-Error "No se encontró el compilador MSVC x64 cl.exe en: $clExe"
             exit 1
@@ -95,6 +97,9 @@ jobs:
           Write-Host "OK Windows SDK: $sdkVer"
           "MSVC_VERSION=$vcVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "WINDOWS_SDK_VERSION=$sdkVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if (Test-Path -Path $dumpbinExe -PathType Leaf) {
+            "DUMPBIN_EXE=$dumpbinExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
 
       - name: Install dependencies (frozen bun.lock)
         run: bun install --frozen-lockfile
@@ -138,125 +143,93 @@ jobs:
             Write-Host "OK node-gyp global disponible: v$nodeGypVer ($globalGypBin)"
           }
 
-      - name: Obtain Steinberg ASIO SDK from configured external mechanism (never committed or uploaded)
-        env:
-          ASIO_SDK_URL: ${{ secrets.ASIO_SDK_URL }}
-          ASIO_SDK_SHA256: ${{ secrets.ASIO_SDK_SHA256 }}
-          ASIO_SDK_DIR_VAR: ${{ vars.ASIO_SDK_DIR }}
-          ALLOW_WITHOUT_SDK: ${{ inputs.allow_without_sdk }}
+      - name: Verify pinned cwASIO C sources and absence of Steinberg ASIO SDK requirement
         run: |
-          function Test-AsioSdkDir {
-            param([string]$Candidate)
-            if ([string]::IsNullOrWhiteSpace($Candidate)) { return $false }
-            if (-not (Test-Path -Path $Candidate -PathType Container)) { return $false }
-            return (Test-Path -Path (Join-Path $Candidate 'common\asio.h') -PathType Leaf) -and
-                   (Test-Path -Path (Join-Path $Candidate 'common\iasiodrv.h') -PathType Leaf) -and
-                   (Test-Path -Path (Join-Path $Candidate 'host\asiosys.h') -PathType Leaf)
+          $cwDir = Join-Path $PWD 'native\asio\third_party\cwASIO'
+          $expectedHashes = [ordered]@{
+            'LICENSE'       = '49d2d359a0f8065df34c94889a6882ae3889b19e52768773e5f254744c165f2c'
+            'cwASIO.h'      = '19aa1bba933f5e138c8352fbc9ce9c35f23f01132a0e6ec20bdf808af529461b'
+            'cwASIOtypes.h' = 'e003b7001ce2301947b77884cddbb29364f3b27badf26011150189e4e4e3020c'
+            'cwASIO.c'      = 'b31844fe0a0390067ab472d15e82bdce26c8abd9d8433ae0ad4c4d6d789c21dc'
           }
 
-          $resolvedSdk = $null
-          $sdkSource = 'none'
-
-          # Mecanismo 1: variable ASIO_SDK_DIR (runner self-hosted o ruta preinstalada)
-          foreach ($candidate in @($env:ASIO_SDK_DIR_VAR, $env:ASIO_SDK_DIR)) {
-            if (-not [string]::IsNullOrWhiteSpace($candidate) -and (Test-AsioSdkDir $candidate)) {
-              $resolvedSdk = (Resolve-Path -Path $candidate).Path
-              $sdkSource = 'configured-local-dir'
-              break
+          foreach ($file in $expectedHashes.Keys) {
+            $full = Join-Path $cwDir $file
+            if (-not (Test-Path -Path $full -PathType Leaf)) {
+              Write-Error "Falta archivo cwASIO fijado: $full"
+              exit 1
+            }
+            $actual = (Get-FileHash -Path $full -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expectedHashes[$file]) {
+              Write-Error "SHA-256 inesperado en ${file}: actual=$actual esperado=$($expectedHashes[$file])"
+              exit 1
             }
           }
 
-          # Mecanismo 2: secreto ASIO_SDK_URL (ZIP oficial alojado en almacenamiento privado del propietario tras aceptar la licencia de Steinberg)
-          if (-not $resolvedSdk -and -not [string]::IsNullOrWhiteSpace($env:ASIO_SDK_URL)) {
-            $uri = $null
-            if (-not [System.Uri]::TryCreate($env:ASIO_SDK_URL.Trim(), [System.UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -ne 'https') {
-              Write-Error "secrets.ASIO_SDK_URL debe ser una URL HTTPS válida."
-              exit 1
-            }
-
-            $tempRoot = $env:RUNNER_TEMP
-            $archivePath = Join-Path $tempRoot $env:ASIO_SDK_ARCHIVE_NAME
-            $extractDir = Join-Path $tempRoot 'asiosdk'
-
-            if (Test-Path -Path $extractDir) { Remove-Item -Path $extractDir -Recurse -Force }
-            if (Test-Path -Path $archivePath) { Remove-Item -Path $archivePath -Force }
-            New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
-
-            Write-Host "Descargando Steinberg ASIO SDK en carpeta temporal fuera del repositorio..."
-            Invoke-WebRequest -Uri $uri.AbsoluteUri -OutFile $archivePath -UseBasicParsing
-
-            if (-not [string]::IsNullOrWhiteSpace($env:ASIO_SDK_SHA256)) {
-              $expectedHash = $env:ASIO_SDK_SHA256.Trim().ToLowerInvariant()
-              $actualHash = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-              if ($actualHash -ne $expectedHash) {
-                Remove-Item -Path $archivePath -Force -ErrorAction SilentlyContinue
-                Write-Error "SHA-256 del archivo ASIO SDK no coincide con secrets.ASIO_SDK_SHA256."
-                exit 1
-              }
-              Write-Host "OK: SHA-256 del archivo ASIO SDK verificado."
-            } else {
-              Write-Warning "secrets.ASIO_SDK_SHA256 no está configurado; se recomienda definirlo para validar integridad."
-            }
-
-            Expand-Archive -Path $archivePath -DestinationPath $extractDir -Force
-            Remove-Item -Path $archivePath -Force -ErrorAction SilentlyContinue
-
-            # Buscar raíz del SDK (puede venir en subcarpeta dentro del ZIP de Steinberg)
-            if (Test-AsioSdkDir $extractDir) {
-              $resolvedSdk = $extractDir
-            } else {
-              $sdkMatch = Get-ChildItem -Path $extractDir -Directory -Recurse -ErrorAction SilentlyContinue |
-                Where-Object { Test-AsioSdkDir $_.FullName } |
-                Select-Object -First 1
-              if ($sdkMatch) {
-                $resolvedSdk = $sdkMatch.FullName
-              }
-            }
-
-            if (-not $resolvedSdk) {
-              Write-Error "El archivo descargado desde secrets.ASIO_SDK_URL no contiene common\asio.h, common\iasiodrv.h y host\asiosys.h."
-              exit 1
-            }
-
-            # Garantizar que el SDK jamás quede dentro de $GITHUB_WORKSPACE
-            $workspaceNorm = (Resolve-Path -Path $env:GITHUB_WORKSPACE).Path.TrimEnd('\') + '\'
-            $sdkNorm = (Resolve-Path -Path $resolvedSdk).Path.TrimEnd('\') + '\'
-            if ($sdkNorm.StartsWith($workspaceNorm, [System.StringComparison]::OrdinalIgnoreCase)) {
-              Write-Error "El Steinberg ASIO SDK no puede residir dentro del repositorio ($env:GITHUB_WORKSPACE)."
-              exit 1
-            }
-            $sdkSource = 'configured-secret-url'
-          }
-
-          if ($resolvedSdk) {
-            Write-Host "OK: Steinberg ASIO SDK válido localizado fuera del repositorio (origen: $sdkSource)."
-            "ASIO_SDK_DIR=$resolvedSdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            "ASIO_REQUIRE_SDK=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            "ASIO_SDK_CONFIGURED=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            "ASIO_SDK_SOURCE=$sdkSource" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          } elseif ($env:ALLOW_WITHOUT_SDK -eq 'true') {
-            Write-Warning "No se configuró Steinberg ASIO SDK. allow_without_sdk=true: se compilará únicamente el núcleo Node-API v8 / SAB (asioSdkCompiled: false)."
-            "ASIO_REQUIRE_SDK=0" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            "ASIO_SDK_CONFIGURED=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            "ASIO_SDK_SOURCE=none-abi-check-only" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          } else {
-            Write-Error @"
-          No se encontró una configuración válida del Steinberg ASIO SDK.
-          Este repositorio NO incluye ni redistribuye el SDK de Steinberg.
-
-          Configurá una de estas opciones después de aceptar la licencia oficial en https://www.steinberg.net/developers/:
-            1. Secreto de repositorio HTTPS: secrets.ASIO_SDK_URL (y opcionalmente secrets.ASIO_SDK_SHA256)
-            2. Variable/entorno en runner self-hosted: ASIO_SDK_DIR con common\asio.h, common\iasiodrv.h y host\asiosys.h
-
-          Para validar solo el toolchain MSVC + Python 3.12 + Electron 45.8.2 ABI sin SDK, ejecutá workflow_dispatch con allow_without_sdk=true (el binario reportará asioSdkCompiled: false).
-          "@
+          $actualFiles = @(Get-ChildItem -Path $cwDir -File | Select-Object -ExpandProperty Name | Sort-Object)
+          $expectedFiles = @($expectedHashes.Keys | Sort-Object)
+          if (($actualFiles -join ',') -ne ($expectedFiles -join ',')) {
+            Write-Error "Archivos inesperados en native\asio\third_party\cwASIO: $($actualFiles -join ', ')"
             exit 1
           }
 
-      - name: Compile native addon teac144_asio.node (Electron 45.8.2 / N-API v8 / x64)
+          Write-Host "OK: Fuentes C cwASIO verificadas (commit $env:CWASIO_COMMIT, sin Steinberg ASIO SDK)."
+          "ASIO_SDK_DIR=" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ASIO_REQUIRE_SDK=0" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ASIO_USE_CWASIO=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "STEINBERG_SDK_USED=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Compile native addon teac144_asio.node with cwASIO (MSVC x64 / Electron 45.8.2 / N-API v8)
         env:
+          ASIO_BACKEND: "cwasio"
+          ASIO_USE_CWASIO: "1"
+          ASIO_REQUIRE_SDK: "0"
+          ASIO_SDK_DIR: ""
           ASIO_TARGET_ELECTRON: "1"
         run: npm run build:asio
+
+      - name: Verify cwasio_lib static C target was built without Steinberg SDK
+        run: |
+          $buildRoot = Join-Path $PWD 'native\asio\build'
+          $cwasioLib = Get-ChildItem -Path $buildRoot -Recurse -File -Filter 'cwasio_lib.lib' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $cwasioLib) {
+            Write-Error "No se encontró cwasio_lib.lib tras compilar; verificá que cwASIO.c haya sido compilado como C."
+            exit 1
+          }
+          Write-Host "OK: cwasio_lib.lib generado ($($cwasioLib.Length) bytes) en $($cwasioLib.FullName)"
+
+          $configGypi = Join-Path $buildRoot 'config.gypi'
+          if (Test-Path -Path $configGypi -PathType Leaf) {
+            $cfgText = Get-Content -Path $configGypi -Raw
+            if ($cfgText -match 'TEAC144_HAS_ASIO_SDK') {
+              Write-Error "config.gypi contiene TEAC144_HAS_ASIO_SDK; se esperaba compilación exclusiva cwASIO."
+              exit 1
+            }
+          }
+
+          $vcxproj = Join-Path $buildRoot 'teac144_asio.vcxproj'
+          if (Test-Path -Path $vcxproj -PathType Leaf) {
+            $projText = Get-Content -Path $vcxproj -Raw
+            if ($projText -notmatch 'TEAC144_HAS_CWASIO') {
+              Write-Error "teac144_asio.vcxproj no define TEAC144_HAS_CWASIO."
+              exit 1
+            }
+            if ($projText -match 'TEAC144_HAS_ASIO_SDK') {
+              Write-Error "teac144_asio.vcxproj define TEAC144_HAS_ASIO_SDK."
+              exit 1
+            }
+            Write-Host "OK: teac144_asio.vcxproj define TEAC144_HAS_CWASIO y excluye TEAC144_HAS_ASIO_SDK."
+          }
+
+          $cwasioProj = Join-Path $buildRoot 'cwasio_lib.vcxproj'
+          if (Test-Path -Path $cwasioProj -PathType Leaf) {
+            $cwProjText = Get-Content -Path $cwasioProj -Raw
+            if ($cwProjText -match '/std:c\+\+20') {
+              Write-Error "cwasio_lib.vcxproj no debe compilar cwASIO.c con /std:c++20."
+              exit 1
+            }
+            Write-Host "OK: cwasio_lib.vcxproj compila cwASIO.c como C (sin /std:c++20)."
+          }
 
       - name: Stage addon copy in resources/asio and build desktop worker
         run: |
@@ -282,7 +255,7 @@ jobs:
           # Requerido por verify-asio-runtime.mjs (verifica existencia de desktop/dist/asioDspWorker.cjs)
           npm run build:desktop
 
-      - name: Verify PE32+ x64 binary architecture
+      - name: Verify PE32+ x64 binary architecture and imports
         run: |
           $addonPath = Join-Path $PWD 'native\asio\build\Release\teac144_asio.node'
           $bytes = [System.IO.File]::ReadAllBytes($addonPath)
@@ -316,7 +289,15 @@ jobs:
             Write-Error ("Formato OptionalHeader incorrecto. Esperado 0x020B (PE32+ 64-bit), obtenido 0x{0:X4}" -f $optMagic)
             exit 1
           }
-          Write-Host "OK: teac144_asio.node es un binario PE32+ x64 válido."
+          if ($env:DUMPBIN_EXE -and (Test-Path -Path $env:DUMPBIN_EXE -PathType Leaf)) {
+            $depsOut = (& $env:DUMPBIN_EXE /dependents $addonPath 2>&1) -join "`n"
+            Write-Host $depsOut
+            if ($depsOut -match 'asiosdk|steinberg') {
+              Write-Error "Se detectó dependencia inesperada del SDK de Steinberg en teac144_asio.node."
+              exit 1
+            }
+          }
+          Write-Host "OK: teac144_asio.node es un binario PE32+ x64 válido sin dependencias del Steinberg SDK."
 
       - name: Verify addon loading in Electron 45.8.2 and all 15 N-API exports
         run: |
@@ -381,12 +362,12 @@ jobs:
             Write-Error "hostInfo.buildPlatformSupported debería ser true en Windows x64."
             exit 1
           }
-          if ($env:ASIO_SDK_CONFIGURED -eq 'true' -and -not $report.hostInfo.asioSdkCompiled) {
-            Write-Error "Se configuró Steinberg ASIO SDK, pero el addon reporta asioSdkCompiled=false."
+          if (-not $report.hostInfo.asioSdkCompiled) {
+            Write-Error "El backend cwASIO compilado debe reportar hostInfo.asioSdkCompiled=true."
             exit 1
           }
 
-          Write-Host "OK: Carga en Electron $($report.runtime.electronVersion) (N-API $($report.runtime.napiVersion), x64) y 15/15 exports verificados."
+          Write-Host "OK: Carga en Electron $($report.runtime.electronVersion) (N-API $($report.runtime.napiVersion), x64), backend cwASIO activo y 15/15 exports verificados."
 
       - name: Stage artifact, generate SHA256SUMS.txt and ensure zero SDK redistribution
         run: |
@@ -410,8 +391,10 @@ jobs:
             nodeGypVersion = $env:NODE_GYP_VERSION
             msvcToolsVersion = $env:MSVC_VERSION
             windowsSdkVersion = $env:WINDOWS_SDK_VERSION
-            asioSdkCompiled = ($env:ASIO_SDK_CONFIGURED -eq 'true')
-            asioSdkSource = $env:ASIO_SDK_SOURCE
+            asioBackend = 'cwasio'
+            cwAsioCommit = $env:CWASIO_COMMIT
+            asioSdkCompiled = $true
+            steinbergSdkUsed = $false
             sdkRedistributed = $false
             builtAtUtc = (Get-Date).ToUniversalTime().ToString('o')
           }
@@ -421,11 +404,11 @@ jobs:
           $shaLine = "$($env:ADDON_SHA256)  teac144_asio.node"
           [System.IO.File]::WriteAllLines((Join-Path $stageDir 'SHA256SUMS.txt'), @($shaLine), [System.Text.UTF8Encoding]::new($false))
 
-          # Salvaguarda explícita: prohibido incluir archivos del SDK de Steinberg en el artefacto
+          # Salvaguarda explícita: prohibido incluir fuentes, libs o archivos del SDK de Steinberg en el artefacto
           $forbidden = Get-ChildItem -Path $stageDir -Recurse -File |
             Where-Object { $_.Extension -in @('.h', '.hpp', '.c', '.cpp', '.zip', '.lib', '.obj', '.pdb') -or $_.Name -match 'asio\.h|iasiodrv|asiosys|asiosdk' }
           if ($forbidden) {
-            Write-Error ("Se detectaron archivos prohibidos (SDK/fuentes) en el artefacto: " + ($forbidden.Name -join ', '))
+            Write-Error ("Se detectaron archivos prohibidos (SDK/fuentes/libs) en el artefacto: " + ($forbidden.Name -join ', '))
             exit 1
           }
 
@@ -443,15 +426,3 @@ jobs:
             artifacts/asio-windows-x64/SHA256SUMS.txt
             artifacts/asio-windows-x64/asio-verify-report.json
             artifacts/asio-windows-x64/asio-build-info.json
-
-      - name: Cleanup temporary Steinberg ASIO SDK directory
-        if: always()
-        run: |
-          $tempRoot = $env:RUNNER_TEMP
-          foreach ($target in @('asiosdk', $env:ASIO_SDK_ARCHIVE_NAME)) {
-            $full = Join-Path $tempRoot $target
-            if (Test-Path -Path $full) {
-              Remove-Item -Path $full -Recurse -Force -ErrorAction SilentlyContinue
-              Write-Host "Limpiado temporal: $full"
-            }
-          }
