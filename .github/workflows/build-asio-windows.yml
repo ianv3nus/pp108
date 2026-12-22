@@ -153,17 +153,40 @@ jobs:
             'cwASIO.c'      = 'b31844fe0a0390067ab472d15e82bdce26c8abd9d8433ae0ad4c4d6d789c21dc'
           }
 
-          foreach ($file in $expectedHashes.Keys) {
-            $full = Join-Path $cwDir $file
-            if (-not (Test-Path -Path $full -PathType Leaf)) {
-              Write-Error "Falta archivo cwASIO fijado: $full"
-              exit 1
+          $sha256 = [System.Security.Cryptography.SHA256]::Create()
+          try {
+            foreach ($file in $expectedHashes.Keys) {
+              $full = Join-Path $cwDir $file
+              if (-not (Test-Path -Path $full -PathType Leaf)) {
+                Write-Error "Falta archivo cwASIO fijado: $full"
+                exit 1
+              }
+              $rawBytes = [System.IO.File]::ReadAllBytes($full)
+              $rawHash = [System.BitConverter]::ToString($sha256.ComputeHash($rawBytes)).Replace('-', '').ToLowerInvariant()
+              if ($rawHash -eq $expectedHashes[$file]) {
+                Write-Host "OK ${file}: $rawHash (exact upstream LF match)"
+                continue
+              }
+
+              # En windows-latest, git core.autocrlf=true convierte LF -> CRLF al hacer checkout.
+              # Se normalizan exclusivamente pares exactos 0x0D 0x0A -> 0x0A (sin tocar BOM, codificación,
+              # CR aislados ni contenido) y se valida contra el SHA-256 oficial del commit fijado.
+              $lfList = New-Object System.Collections.Generic.List[byte] $rawBytes.Length
+              for ($i = 0; $i -lt $rawBytes.Length; $i++) {
+                if ($rawBytes[$i] -eq 0x0D -and ($i + 1) -lt $rawBytes.Length -and $rawBytes[$i + 1] -eq 0x0A) {
+                  continue
+                }
+                $lfList.Add($rawBytes[$i])
+              }
+              $lfHash = [System.BitConverter]::ToString($sha256.ComputeHash($lfList.ToArray())).Replace('-', '').ToLowerInvariant()
+              if ($lfHash -ne $expectedHashes[$file]) {
+                Write-Error "SHA-256 inesperado en ${file}: raw=$rawHash normalizedLF=$lfHash esperado=$($expectedHashes[$file])"
+                exit 1
+              }
+              Write-Host "OK ${file}: raw=$rawHash -> LF=$lfHash (solo diferencia CRLF/LF; contenido idéntico al commit fijado)"
             }
-            $actual = (Get-FileHash -Path $full -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($actual -ne $expectedHashes[$file]) {
-              Write-Error "SHA-256 inesperado en ${file}: actual=$actual esperado=$($expectedHashes[$file])"
-              exit 1
-            }
+          } finally {
+            $sha256.Dispose()
           }
 
           $actualFiles = @(Get-ChildItem -Path $cwDir -File | Select-Object -ExpandProperty Name | Sort-Object)
