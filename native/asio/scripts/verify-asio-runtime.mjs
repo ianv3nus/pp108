@@ -272,6 +272,13 @@ async function main() {
   );
 
   output(report);
+  if (asJson && report.exports.ok && typeof addon.dispose === 'function') {
+    try {
+      addon.dispose();
+    } catch {
+      // ignore cleanup error after report output
+    }
+  }
   if (!report.ok) {
     process.exitCode = 1;
   }

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -24,7 +25,10 @@ struct AddonState {
   // never tears down the Electron main process's active ASIO session.
   napi_env ownerEnv = nullptr;
 
-  AddonState() : host(createPlatformAsioHost(pipeline)) {}
+  std::mutex lifecycleMutex;
+  std::size_t activeEnvs = 0;
+
+  AddonState() = default;
 
   void releaseRefs(napi_env env) {
     pipeline.detachSharedBuffers();
@@ -483,15 +487,54 @@ void onEnvCleanup(void* arg) {
   AddonState* state = ctx->state;
   napi_env env = ctx->env;
   delete ctx;
-  if (state && state->ownerEnv == env) {
-    state->host->dispose();
+  if (!state) return;
+
+  // Tear down driver refs if the owning env exits, and destroy the platform host
+  // (joining staThread_) outside DllMain(DLL_PROCESS_DETACH) once the last napi_env exits.
+  // This prevents the Windows OS Loader Lock deadlock on std::thread::join() at process exit.
+  std::unique_ptr<IAsioHost> hostToDestroy;
+  IAsioHost* hostToDispose = nullptr;
+  bool wasOwner = false;
+  {
+    std::lock_guard<std::mutex> lock(state->lifecycleMutex);
+    if (state->activeEnvs > 0) {
+      --state->activeEnvs;
+    }
+    if (state->ownerEnv == env) {
+      wasOwner = true;
+      state->ownerEnv = nullptr;
+      state->ctrlRef = nullptr;
+      state->captureRef = nullptr;
+      state->renderRef = nullptr;
+      hostToDispose = state->host.get();
+    }
+    if (state->activeEnvs == 0 && state->host) {
+      hostToDestroy = std::move(state->host);
+      hostToDispose = nullptr;
+    }
+  }
+
+  if (wasOwner) {
     state->pipeline.detachSharedBuffers();
-    state->ownerEnv = nullptr;
+  }
+  if (hostToDispose) {
+    hostToDispose->dispose();
+  }
+  if (hostToDestroy) {
+    hostToDestroy->dispose();
+    hostToDestroy.reset();
   }
 }
 
 napi_value initModule(napi_env env, napi_value exports) {
   auto& s = getAddonState();
+  {
+    std::lock_guard<std::mutex> lock(s.lifecycleMutex);
+    ++s.activeEnvs;
+    if (!s.host) {
+      s.host.reset(createPlatformAsioHost(s.pipeline));
+    }
+  }
   auto* ctx = new CleanupContext{&s, env};
   napi_add_env_cleanup_hook(env, onEnvCleanup, ctx);
 
