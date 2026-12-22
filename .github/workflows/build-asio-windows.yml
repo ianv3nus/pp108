@@ -7,6 +7,7 @@ on:
       - main
     paths:
       - "native/asio/**"
+      - "electron-builder.yml"
       - ".github/workflows/build-asio-windows.yml"
 
 permissions:
@@ -609,3 +610,250 @@ jobs:
             artifacts/asio-windows-x64/SHA256SUMS.txt
             artifacts/asio-windows-x64/asio-verify-report.json
             artifacts/asio-windows-x64/asio-build-info.json
+
+      - name: Build web and desktop bundles and verify desktop configuration
+        run: |
+          $stagedAddon = Join-Path $PWD 'resources\asio\teac144_asio.node'
+          if (-not (Test-Path -Path $stagedAddon -PathType Leaf)) {
+            Write-Error "Falta resources\asio\teac144_asio.node antes de compilar la aplicación."
+            exit 1
+          }
+          $preHash = (Get-FileHash -Path $stagedAddon -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($preHash -ne $env:ADDON_SHA256) {
+            Write-Error "El SHA-256 de resources\asio\teac144_asio.node ($preHash) no coincide con ADDON_SHA256 ($($env:ADDON_SHA256))."
+            exit 1
+          }
+
+          npm run build:app
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "npm run build:app falló (exit $LASTEXITCODE)."
+            exit $LASTEXITCODE
+          }
+
+          npm run check:desktop
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "npm run check:desktop falló (exit $LASTEXITCODE)."
+            exit $LASTEXITCODE
+          }
+
+          $postHash = (Get-FileHash -Path $stagedAddon -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($postHash -ne $env:ADDON_SHA256) {
+            Write-Error "resources\asio\teac144_asio.node cambió tras build:app ($postHash != $($env:ADDON_SHA256))."
+            exit 1
+          }
+          Write-Host "OK: Bundles web/desktop compilados, check:desktop válido y resources\asio\teac144_asio.node intacto (SHA-256: $postHash)."
+
+      - name: Build Windows x64 installers (NSIS & Portable) with bundled cwASIO addon
+        run: |
+          npx --no-install electron-builder --win nsis portable --x64 --config electron-builder.yml --publish never
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "electron-builder falló al generar los instaladores Windows x64 (exit $LASTEXITCODE)."
+            exit $LASTEXITCODE
+          }
+          foreach ($installer in @('release\TEAC144_SETUP.exe', 'release\TEAC144_PORTABLE.exe')) {
+            if (-not (Test-Path -Path $installer -PathType Leaf)) {
+              Write-Error "No se generó el instalador esperado: $installer"
+              exit 1
+            }
+            $len = (Get-Item -Path $installer).Length
+            if ($len -le 0) {
+              Write-Error "El instalador generado está vacío: $installer"
+              exit 1
+            }
+            Write-Host "OK: Instalador generado $installer ($len bytes)"
+          }
+
+      - name: Verify win-unpacked and both installers contain teac144_asio.node (matching SHA-256) and asioDspWorker.cjs
+        run: |
+          $expectedHash = $env:ADDON_SHA256.ToLowerInvariant()
+          if ([string]::IsNullOrWhiteSpace($expectedHash)) {
+            Write-Error "ADDON_SHA256 no está definido en el entorno."
+            exit 1
+          }
+
+          $forbiddenPattern = '(?i)(^|[\\/])(asiosdk[^\\/]*([\\/]|$)|(asio\.h|iasiodrv\.h|asiosys\.h|cwasio\.c|cwasio\.h|cwasiotypes\.h)$)'
+
+          # 1. Verificar salida descomprimida release\win-unpacked
+          $winUnpackedDir = Join-Path $PWD 'release\win-unpacked'
+          $unpackedAddon = Join-Path $winUnpackedDir 'resources\asio\teac144_asio.node'
+          $unpackedWorker = Join-Path $winUnpackedDir 'resources\app.asar.unpacked\desktop\dist\asioDspWorker.cjs'
+
+          if (-not (Test-Path -Path $unpackedAddon -PathType Leaf)) {
+            Write-Error "Falta resources\asio\teac144_asio.node en release\win-unpacked."
+            exit 1
+          }
+          $unpackedAddonHash = (Get-FileHash -Path $unpackedAddon -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($unpackedAddonHash -ne $expectedHash) {
+            Write-Error "SHA-256 distinto en win-unpacked ($unpackedAddonHash != $expectedHash)."
+            exit 1
+          }
+          if (-not (Test-Path -Path $unpackedWorker -PathType Leaf) -or (Get-Item -Path $unpackedWorker).Length -le 0) {
+            Write-Error "Falta o está vacío resources\app.asar.unpacked\desktop\dist\asioDspWorker.cjs en release\win-unpacked."
+            exit 1
+          }
+          $unpackedForbidden = Get-ChildItem -Path $winUnpackedDir -Recurse -File | Where-Object { $_.FullName -match $forbiddenPattern }
+          if ($unpackedForbidden) {
+            Write-Error ("Se detectaron archivos prohibidos (SDK/fuentes ASIO) en win-unpacked: " + ($unpackedForbidden.FullName -join ', '))
+            exit 1
+          }
+          Write-Host "OK: win-unpacked verificado (teac144_asio.node SHA-256: $unpackedAddonHash, asioDspWorker.cjs presente, sin SDK)."
+
+          # 2. Localizar 7-Zip para inspeccionar el contenido real de ambos ejecutables
+          $sevenZip = $null
+          $cmd7z = Get-Command 7z -ErrorAction SilentlyContinue
+          if ($cmd7z -and $cmd7z.Source) {
+            $sevenZip = $cmd7z.Source
+          } elseif (Test-Path -Path 'C:\Program Files\7-Zip\7z.exe' -PathType Leaf) {
+            $sevenZip = 'C:\Program Files\7-Zip\7z.exe'
+          } else {
+            $bundled7za = Join-Path $PWD 'node_modules\7zip-bin\win\x64\7za.exe'
+            if (Test-Path -Path $bundled7za -PathType Leaf) {
+              $sevenZip = $bundled7za
+            }
+          }
+          if (-not $sevenZip) {
+            Write-Error "No se encontró 7z.exe ni 7za.exe para verificar el contenido interno de los instaladores."
+            exit 1
+          }
+          Write-Host "Usando 7-Zip: $sevenZip"
+
+          $runnerTemp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
+          $installerNames = @('TEAC144_SETUP.exe', 'TEAC144_PORTABLE.exe')
+          $installerReports = @()
+          $shaLines = @()
+
+          foreach ($installerName in $installerNames) {
+            $installerPath = Join-Path $PWD (Join-Path 'release' $installerName)
+            if (-not (Test-Path -Path $installerPath -PathType Leaf)) {
+              Write-Error "No se encontró el instalador: $installerPath"
+              exit 1
+            }
+            $installerSize = (Get-Item -Path $installerPath).Length
+            $installerSha256 = (Get-FileHash -Path $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $shaLines += "$installerSha256  $installerName"
+
+            $extractRoot = Join-Path $runnerTemp ("teac144-verify-" + [System.IO.Path]::GetFileNameWithoutExtension($installerName) + "-" + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $extractRoot -Force | Out-Null
+
+            try {
+              & $sevenZip x -y "-o$extractRoot" $installerPath | Out-Null
+              if ($LASTEXITCODE -gt 1) {
+                Write-Error "7-Zip falló al extraer $installerName (exit $LASTEXITCODE)."
+                exit 1
+              }
+
+              # Extraer archivos .7z anidados (p.ej. $PLUGINSDIR\app-64.7z) sin entrar en bucle
+              $seenArchives = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+              for ($depth = 0; $depth -lt 4; $depth++) {
+                $nestedArchives = Get-ChildItem -Path $extractRoot -Recurse -File -Filter '*.7z' | Where-Object { -not $seenArchives.Contains($_.FullName) }
+                if (-not $nestedArchives) { break }
+                $idx = 0
+                foreach ($archive in $nestedArchives) {
+                  [void]$seenArchives.Add($archive.FullName)
+                  $nestedOut = Join-Path $extractRoot ("_nested_d${depth}_${idx}")
+                  $idx++
+                  New-Item -ItemType Directory -Path $nestedOut -Force | Out-Null
+                  & $sevenZip x -y "-o$nestedOut" $archive.FullName | Out-Null
+                  if ($LASTEXITCODE -gt 1) {
+                    Write-Error "7-Zip falló al extraer $($archive.Name) dentro de $installerName (exit $LASTEXITCODE)."
+                    exit 1
+                  }
+                }
+              }
+
+              $allFiles = Get-ChildItem -Path $extractRoot -Recurse -File
+
+              $addonMatches = $allFiles | Where-Object {
+                $rel = $_.FullName.Substring($extractRoot.Length).TrimStart('\', '/')
+                ($rel -match '(?i)(^|[\\/])resources[\\/]asio[\\/]teac144_asio\.node$') -and ($rel -notmatch '(?i)app\.asar[\\/]')
+              }
+              if (-not $addonMatches) {
+                Write-Error "El instalador $installerName no contiene resources\asio\teac144_asio.node fuera de app.asar."
+                exit 1
+              }
+              $addonFile = $addonMatches | Select-Object -First 1
+              $addonHash = (Get-FileHash -Path $addonFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($addonHash -ne $expectedHash) {
+                Write-Error "El SHA-256 de teac144_asio.node dentro de $installerName ($addonHash) no coincide con el binario compilado ($expectedHash)."
+                exit 1
+              }
+
+              $workerMatches = $allFiles | Where-Object {
+                $rel = $_.FullName.Substring($extractRoot.Length).TrimStart('\', '/')
+                $rel -match '(?i)(^|[\\/])resources[\\/]app\.asar\.unpacked[\\/]desktop[\\/]dist[\\/]asioDspWorker\.cjs$'
+              }
+              if (-not $workerMatches) {
+                Write-Error "El instalador $installerName no contiene resources\app.asar.unpacked\desktop\dist\asioDspWorker.cjs."
+                exit 1
+              }
+              $workerFile = $workerMatches | Select-Object -First 1
+              if ($workerFile.Length -le 0) {
+                Write-Error "asioDspWorker.cjs está vacío dentro de $installerName."
+                exit 1
+              }
+
+              $forbiddenHits = $allFiles | Where-Object { $_.FullName -match $forbiddenPattern }
+              if ($forbiddenHits) {
+                Write-Error ("Se detectaron archivos prohibidos (SDK/fuentes ASIO) dentro de ${installerName}: " + ($forbiddenHits.FullName -join ', '))
+                exit 1
+              }
+
+              $addonRel = $addonFile.FullName.Substring($extractRoot.Length).TrimStart('\', '/')
+              $workerRel = $workerFile.FullName.Substring($extractRoot.Length).TrimStart('\', '/')
+              Write-Host "OK: $installerName ($installerSize bytes, SHA-256: $installerSha256) contiene $addonRel (SHA-256: $addonHash) y $workerRel ($($workerFile.Length) bytes), sin archivos SDK."
+
+              $installerReports += [ordered]@{
+                file = $installerName
+                sizeBytes = $installerSize
+                sha256 = $installerSha256
+                addonPathInArchive = $addonRel
+                addonOutsideAsar = $true
+                addonSha256 = $addonHash
+                addonSizeBytes = $addonFile.Length
+                workerPathInArchive = $workerRel
+                workerSizeBytes = $workerFile.Length
+                steinbergSdkDetected = $false
+              }
+            } finally {
+              if (Test-Path -Path $extractRoot) {
+                Remove-Item -Path $extractRoot -Recurse -Force -ErrorAction SilentlyContinue
+              }
+            }
+          }
+
+          $shaSumsPath = Join-Path $PWD 'release\SHA256SUMS.txt'
+          [System.IO.File]::WriteAllLines($shaSumsPath, $shaLines, [System.Text.UTF8Encoding]::new($false))
+
+          $verifyReport = [ordered]@{
+            target = 'windows-x64'
+            asioBackend = 'cwasio'
+            cwAsioCommit = $env:CWASIO_COMMIT
+            electronVersion = $env:EXPECTED_ELECTRON_VERSION
+            expectedAddonSha256 = $expectedHash
+            steinbergSdkUsed = $false
+            winUnpacked = [ordered]@{
+              addonPath = 'resources/asio/teac144_asio.node'
+              addonSha256 = $unpackedAddonHash
+              workerPath = 'resources/app.asar.unpacked/desktop/dist/asioDspWorker.cjs'
+              workerSizeBytes = (Get-Item -Path $unpackedWorker).Length
+              steinbergSdkDetected = $false
+            }
+            installers = $installerReports
+            verifiedAtUtc = (Get-Date).ToUniversalTime().ToString('o')
+          }
+          $verifyReportPath = Join-Path $PWD 'release\installer-verify-report.json'
+          [System.IO.File]::WriteAllText($verifyReportPath, ($verifyReport | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+
+          Write-Host "SHA256SUMS.txt de instaladores:"
+          Get-Content -Path $shaSumsPath
+
+      - name: Upload Windows x64 installers artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: teac144-autonomo-windows-x64-installers
+          if-no-files-found: error
+          path: |
+            release/TEAC144_SETUP.exe
+            release/TEAC144_PORTABLE.exe
+            release/SHA256SUMS.txt
+            release/installer-verify-report.json

@@ -8,6 +8,9 @@ directories:
 asar: true
 asarUnpack:
   - desktop/dist/asioDspWorker.cjs
+extraResources:
+  - from: resources/asio/teac144_asio.node
+    to: asio/teac144_asio.node
 npmRebuild: false
 buildDependenciesFromSource: false
 compression: maximum
