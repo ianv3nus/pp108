@@ -44,7 +44,10 @@ if (process.platform === 'win32') {
   );
 }
 
-const gypArgs = ['rebuild', `--asio_sdk_dir=${validatedSdkDir}`];
+const gypArgs = [
+  'rebuild',
+  `--asio_sdk_dir=${validatedSdkDir ? validatedSdkDir.replace(/\\/g, '/') : ''}`,
+];
 if (process.platform === 'win32') {
   gypArgs.push('--arch=x64');
 }
@@ -54,7 +57,12 @@ if (targetElectron) {
   if (!fs.existsSync(electronPkgPath)) {
     throw new Error('[build-asio] ASIO_TARGET_ELECTRON=1 pero no se encontró node_modules/electron/package.json.');
   }
-  const electronVersion = JSON.parse(fs.readFileSync(electronPkgPath, 'utf8')).version;
+  const electronVersion = String(
+    JSON.parse(fs.readFileSync(electronPkgPath, 'utf8')).version ?? ''
+  ).trim();
+  if (!electronVersion) {
+    throw new Error('[build-asio] No se pudo leer la versión de Electron desde node_modules/electron/package.json.');
+  }
   gypArgs.push(
     `--target=${electronVersion}`,
     '--dist-url=https://electronjs.org/headers',
@@ -63,9 +71,37 @@ if (targetElectron) {
   console.log(`[build-asio] Compilando contra headers de Electron ${electronVersion} (NAPI_VERSION=8, ABI estable).`);
 }
 
-const localNodeGypJs = path.join(repoRoot, 'node_modules', 'node-gyp', 'bin', 'node-gyp.js');
-if (fs.existsSync(localNodeGypJs)) {
-  execFileSync(process.execPath, [localNodeGypJs, ...gypArgs], {
+function resolveNodeGypJs() {
+  const envBin = (process.env.NODE_GYP_BIN ?? '').trim();
+  if (envBin && fs.existsSync(envBin)) {
+    return envBin;
+  }
+  const localNodeGypJs = path.join(repoRoot, 'node_modules', 'node-gyp', 'bin', 'node-gyp.js');
+  if (fs.existsSync(localNodeGypJs)) {
+    return localNodeGypJs;
+  }
+  try {
+    const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    const globalRoot = execFileSync(npmCmd, ['root', '-g'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      shell: process.platform === 'win32',
+    }).trim();
+    if (globalRoot) {
+      const globalNodeGypJs = path.join(globalRoot, 'node-gyp', 'bin', 'node-gyp.js');
+      if (fs.existsSync(globalNodeGypJs)) {
+        return globalNodeGypJs;
+      }
+    }
+  } catch {
+    // fallback below
+  }
+  return null;
+}
+
+const nodeGypJs = resolveNodeGypJs();
+if (nodeGypJs) {
+  execFileSync(process.execPath, [nodeGypJs, ...gypArgs], {
     cwd: asioRoot,
     stdio: 'inherit',
   });
@@ -81,6 +117,9 @@ if (fs.existsSync(localNodeGypJs)) {
 const outNode = path.join(asioRoot, 'build', 'Release', 'teac144_asio.node');
 if (fs.existsSync(outNode)) {
   const size = fs.statSync(outNode).size;
+  if (size <= 0) {
+    throw new Error(`Compiled addon is empty at ${outNode}`);
+  }
   console.log(`[build-asio] OK: ${outNode} (${size} bytes)`);
 } else {
   throw new Error(`Expected output addon not found at ${outNode}`);
