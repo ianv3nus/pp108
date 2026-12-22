@@ -373,25 +373,106 @@ jobs:
             Write-Error "No se encontró Electron en: $electronExe"
             exit 1
           }
-
-          $env:ELECTRON_RUN_AS_NODE = '1'
-          try {
-            $jsonOut = & $electronExe $verifyScript --json
-            $verifyExit = $LASTEXITCODE
-          } finally {
-            Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          if (-not (Test-Path -Path $verifyScript -PathType Leaf)) {
+            Write-Error "No se encontró verify-asio-runtime.mjs en: $verifyScript"
+            exit 1
+          }
+          if (Test-Path -Path $reportPath -PathType Leaf) {
+            Remove-Item -Path $reportPath -Force -ErrorAction SilentlyContinue
           }
 
-          $jsonText = ($jsonOut -join "`n").Trim()
-          [System.IO.File]::WriteAllText($reportPath, $jsonText, [System.Text.UTF8Encoding]::new($false))
-          Write-Host $jsonText
+          $stdoutText = ''
+          $stderrText = ''
+          $verifyExit = $null
+          $launchException = $null
+          $proc = $null
 
-          if ($verifyExit -ne 0) {
-            Write-Error "verify-asio-runtime.mjs falló dentro de Electron (exit $verifyExit)."
+          try {
+            $psi = [System.Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName = $electronExe
+            $psi.WorkingDirectory = (Get-Location).Path
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+            $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+            $psi.Environment['ELECTRON_RUN_AS_NODE'] = '1'
+            $psi.ArgumentList.Add($verifyScript)
+            $psi.ArgumentList.Add('--json')
+
+            $proc = [System.Diagnostics.Process]::new()
+            $proc.StartInfo = $psi
+            if (-not $proc.Start()) {
+              throw "Process.Start() devolvió false al lanzar $electronExe"
+            }
+
+            $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+            $stderrTask = $proc.StandardError.ReadToEndAsync()
+            $proc.WaitForExit()
+            $stdoutText = $stdoutTask.GetAwaiter().GetResult()
+            $stderrText = $stderrTask.GetAwaiter().GetResult()
+            $verifyExit = [int]$proc.ExitCode
+          } catch {
+            $launchException = $_.Exception
+          } finally {
+            if ($proc) {
+              $proc.Dispose()
+            }
+          }
+
+          Write-Host "=== ELECTRON EXIT CODE ==="
+          if ($null -ne $verifyExit) {
+            $exitHex = ('0x{0:X8}' -f ([BitConverter]::ToUInt32([BitConverter]::GetBytes($verifyExit), 0)))
+            Write-Host "$verifyExit ($exitHex)"
+          } else {
+            Write-Host "(sin código de salida: fallo al lanzar o esperar el proceso)"
+          }
+
+          Write-Host "=== ELECTRON STDOUT ==="
+          if ([string]::IsNullOrEmpty($stdoutText)) {
+            Write-Host "(vacío)"
+          } else {
+            Write-Host $stdoutText
+          }
+
+          Write-Host "=== ELECTRON STDERR ==="
+          if ([string]::IsNullOrEmpty($stderrText)) {
+            Write-Host "(vacío)"
+          } else {
+            Write-Host $stderrText
+          }
+
+          if ($null -ne $launchException) {
+            Write-Error ("Excepción al lanzar Electron ($electronExe): $($launchException.GetType().FullName): $($launchException.Message)`n$($launchException.ToString())")
             exit 1
           }
 
-          $report = $jsonText | ConvertFrom-Json
+          $jsonText = $stdoutText.Trim()
+          $report = $null
+          $jsonValid = $false
+          if ([string]::IsNullOrWhiteSpace($jsonText)) {
+            Write-Error ("Electron terminó sin producir salida JSON en stdout (exit=$verifyExit, stderr=$(if ([string]::IsNullOrWhiteSpace($stderrText)) { '(vacío)' } else { $stderrText.Trim() })).")
+            exit 1
+          }
+
+          try {
+            $report = $jsonText | ConvertFrom-Json -ErrorAction Stop
+            $jsonValid = ($null -ne $report)
+          } catch {
+            Write-Error ("La salida stdout de Electron no es JSON válido (exit=$verifyExit): $($_.Exception.Message)`nSTDERR: $(if ([string]::IsNullOrWhiteSpace($stderrText)) { '(vacío)' } else { $stderrText.Trim() })")
+            exit 1
+          }
+
+          if ($jsonValid) {
+            [System.IO.File]::WriteAllText($reportPath, $jsonText, [System.Text.UTF8Encoding]::new($false))
+          }
+
+          if ($verifyExit -ne 0) {
+            Write-Error ("verify-asio-runtime.mjs falló dentro de Electron (exit=$verifyExit). Revisá STDOUT y STDERR arriba.")
+            exit 1
+          }
+
           if (-not $report.runtime.runningInsideElectron) {
             Write-Error "La prueba no se ejecutó dentro del runtime de Electron."
             exit 1
