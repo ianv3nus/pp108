@@ -23,7 +23,7 @@ import { TEAC_144_HARDWARE_CONFIG } from '../../machines/teac144/Teac144Config';
 import { buildGenericPermalloyHeadStageParams, buildTeac144HeadStageParams } from '../../machines/MachineTapeContract';
 import type { MixerBaySessionState } from '../../machines/modular/MixerBaySession';
 import { resolveConnectionProfile } from '../../machines/modular/MixerConnectionProfiles';
-import { AuxSystem } from '../../mixer/Aux';
+import { AuxSystem } from '../../mixer/AuxBus';
 import { StereoBusPair } from '../../mixer/Bus';
 import { AccessInsertType, MixerChannel } from '../../mixer/Channel';
 import { MasterSection } from '../../mixer/Master';
