@@ -54,14 +54,55 @@
                     "<(asio_sdk_dir)/host/pc"
                   ]
                 }
+              ],
+              [
+                "asio_sdk_dir=='' and use_cwasio==1",
+                {
+                  "defines": [
+                    "TEAC144_HAS_CWASIO=1"
+                  ],
+                  "include_dirs": [
+                    "third_party/cwASIO"
+                  ],
+                  "dependencies": [
+                    "cwasio_lib"
+                  ]
+                }
               ]
             ]
+          }
+        ]
+      ]
+    },
+    {
+      "target_name": "cwasio_lib",
+      "type": "none",
+      "conditions": [
+        [
+          "OS=='win' and asio_sdk_dir=='' and use_cwasio==1",
+          {
+            "type": "static_library",
+            "sources": [
+              "third_party/cwASIO/cwASIO.c"
+            ],
+            "include_dirs": [
+              "third_party/cwASIO"
+            ],
+            "msvs_settings": {
+              "VCCLCompilerTool": {
+                "AdditionalOptions": [
+                  "/O2",
+                  "/W3"
+                ]
+              }
+            }
           }
         ]
       ]
     }
   ],
   "variables": {
-    "asio_sdk_dir%": ""
+    "asio_sdk_dir%": "",
+    "use_cwasio%": 0
   }
 }

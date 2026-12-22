@@ -8,10 +8,24 @@ const repoRoot = path.resolve(asioRoot, '..', '..');
 const rawSdkDir = (process.env.ASIO_SDK_DIR ?? '').trim();
 const requireSdk = process.env.ASIO_REQUIRE_SDK === '1';
 const targetElectron = process.env.ASIO_TARGET_ELECTRON === '1';
+const rawBackend = (process.env.ASIO_BACKEND ?? '').trim().toLowerCase();
+const useCwAsio = rawBackend === 'cwasio' || process.env.ASIO_USE_CWASIO === '1';
 
 let validatedSdkDir = '';
+let enableCwAsio = false;
 if (process.platform === 'win32') {
-  if (rawSdkDir) {
+  if (useCwAsio) {
+    enableCwAsio = true;
+    if (rawSdkDir) {
+      console.warn(
+        '[build-asio] ASIO_BACKEND=cwasio activo: se ignorará ASIO_SDK_DIR para compilar exclusivamente con cwASIO.'
+      );
+    } else {
+      console.log(
+        '[build-asio] Backend seleccionado: cwASIO (API nativa C, sin Steinberg ASIO SDK).'
+      );
+    }
+  } else if (rawSdkDir) {
     const requiredHeaders = [
       path.join('common', 'asio.h'),
       path.join('common', 'iasiodrv.h'),
@@ -39,14 +53,21 @@ if (process.platform === 'win32') {
     console.warn(msg);
   }
 } else {
-  console.log(
-    `[build-asio] Plataforma ${process.platform}/${process.arch}: compilando núcleo Node-API/SAB (sin COM ASIO de Windows).`
-  );
+  if (useCwAsio) {
+    console.log(
+      `[build-asio] Plataforma ${process.platform}/${process.arch}: cwASIO Win32 no aplica fuera de Windows; compilando núcleo Node-API/SAB.`
+    );
+  } else {
+    console.log(
+      `[build-asio] Plataforma ${process.platform}/${process.arch}: compilando núcleo Node-API/SAB (sin COM ASIO de Windows).`
+    );
+  }
 }
 
 const gypArgs = [
   'rebuild',
   `--asio_sdk_dir=${validatedSdkDir ? validatedSdkDir.replace(/\\/g, '/') : ''}`,
+  `--use_cwasio=${enableCwAsio ? 1 : 0}`,
 ];
 if (process.platform === 'win32') {
   gypArgs.push('--arch=x64');
