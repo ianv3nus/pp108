@@ -42,6 +42,7 @@ import type {
   NativeBackendSelectionMode,
   NativeBufferFramesOption,
 } from '../../audio/NativeAudioBridgeContract';
+import { readGlobalNativeAudioBridge } from '../../audio/AudioBackendManager';
 
 interface ConnectionDiagnosticDialogProps {
   open: boolean;
@@ -232,31 +233,93 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
   const [nativeBufferFrames, setNativeBufferFrames] = React.useState<NativeBufferFramesOption>(64);
   const [nativeBusy, setNativeBusy] = React.useState(false);
   const [nativeActionMsg, setNativeActionMsg] = React.useState<string | null>(null);
+  const [previousNativeConfig, setPreviousNativeConfig] = React.useState<{
+    backendPreference: NativeBackendSelectionMode;
+    deviceId: string;
+    bufferFrames: NativeBufferFramesOption;
+    sampleRateHz: SessionSampleRate;
+    deviceLabel: string;
+  } | null>(null);
+  const [nativeErrorDetails, setNativeErrorDetails] = React.useState<{
+    message: string;
+    stage?: string;
+    code?: string;
+    dialogs?: string[];
+  } | null>(null);
+  const [diagLogPath, setDiagLogPath] = React.useState<string | null>(null);
+  const [diagLogStatus, setDiagLogStatus] = React.useState<string | null>(null);
+  const autoSelectedDeviceRef = React.useRef(false);
 
   const backendArch = diagnostics.audioEngine.backendArchitecture;
   const isDesktopNativeDistribution = backendArch?.distributionMode === 'desktop-native-host';
 
   React.useEffect(() => {
-    if (!open || !isDesktopNativeDistribution || !onEnumerateNativeDevices) return;
+    if (!open || !isDesktopNativeDistribution) return;
     let cancelled = false;
-    void onEnumerateNativeDevices(nativeBackendPref)
-      .then((list) => {
-        if (cancelled) return;
-        setNativeDevices(list);
-        if (list.length > 0 && !nativeDeviceId) {
-          const def = list.find((d) => d.isDefault && d.available) ?? list.find((d) => d.available) ?? list[0];
-          if (def) setNativeDeviceId(def.id);
-        }
-      })
-      .catch(() => {
-        // ignore transient enumeration error
-      });
+    if (onEnumerateNativeDevices) {
+      void onEnumerateNativeDevices(nativeBackendPref)
+        .then((list) => {
+          if (cancelled) return;
+          setNativeDevices(list);
+          if (list.length > 0 && !autoSelectedDeviceRef.current) {
+            const def =
+              list.find((d) => d.isDefault && d.available) ??
+              list.find((d) => d.available) ??
+              list[0];
+            if (def) {
+              autoSelectedDeviceRef.current = true;
+              setNativeDeviceId(def.id);
+            }
+          }
+        })
+        .catch(() => {
+          // ignore transient enumeration error
+        });
+    }
+    const bridge = readGlobalNativeAudioBridge();
+    if (bridge?.getDiagnosticLogInfo) {
+      void bridge
+        .getDiagnosticLogInfo()
+        .then((info) => {
+          if (!cancelled && info?.logFilePath) {
+            setDiagLogPath(info.logFilePath);
+          }
+        })
+        .catch(() => {
+          // ignore log info read error
+        });
+    }
     return () => {
       cancelled = true;
     };
-  }, [open, isDesktopNativeDistribution, nativeBackendPref, onEnumerateNativeDevices, nativeDeviceId]);
+  }, [open, isDesktopNativeDistribution, nativeBackendPref, onEnumerateNativeDevices]);
 
   if (!open) return null;
+
+  const activeNativeStatus = backendArch?.nativeEngineStatus;
+  const resolvedDiagLogPath = diagLogPath ?? activeNativeStatus?.diagnosticLogPath ?? null;
+  const effectiveNativeError: {
+    message: string;
+    stage?: string;
+    code?: string;
+    dialogs: string[];
+  } | null = nativeErrorDetails
+    ? {
+        message: nativeErrorDetails.message,
+        stage: nativeErrorDetails.stage,
+        code: nativeErrorDetails.code,
+        dialogs: nativeErrorDetails.dialogs ?? [],
+      }
+    : activeNativeStatus &&
+        (activeNativeStatus.state === 'error' || activeNativeStatus.state === 'disconnected') &&
+        activeNativeStatus.lastError
+      ? {
+          message: activeNativeStatus.lastError,
+          stage: activeNativeStatus.errorStage ?? undefined,
+          code: activeNativeStatus.errorCode ?? undefined,
+          dialogs: activeNativeStatus.detectedDialogs ?? [],
+        }
+      : null;
 
   const primaryPhysicalDev =
     diagnostics.detectedInputs.find((d) => !d.isVirtual && d.deviceId !== 'default' && d.connected) ??
@@ -838,6 +901,35 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
                       onClick={async () => {
                         setNativeBusy(true);
                         setNativeActionMsg(null);
+                        setDiagLogStatus(null);
+                        const prevStatus = backendArch?.nativeEngineStatus;
+                        const prevBackendMode: NativeBackendSelectionMode =
+                          prevStatus?.state === 'running' &&
+                          (prevStatus.activeBackend === 'native-asio-bridge' ||
+                            prevStatus.activeBackend === 'native-wasapi-exclusive' ||
+                            prevStatus.activeBackend === 'native-wasapi-shared')
+                            ? prevStatus.activeBackend
+                            : 'web-audioworklet';
+                        const prevSnapshot = {
+                          backendPreference: prevBackendMode,
+                          deviceId: prevStatus?.state === 'running' ? (prevStatus.deviceId ?? '') : '',
+                          bufferFrames:
+                            prevStatus?.state === 'running' &&
+                            ([32, 64, 128, 256, 512, 1024] as const).includes(
+                              prevStatus.bufferFrames as NativeBufferFramesOption
+                            )
+                              ? (prevStatus.bufferFrames as NativeBufferFramesOption)
+                              : nativeBufferFrames,
+                          sampleRateHz: resolveSessionSampleRate(
+                            prevStatus?.state === 'running' && prevStatus.sampleRateHz
+                              ? prevStatus.sampleRateHz
+                              : diagnostics.audioEngine.projectSampleRate
+                          ),
+                          deviceLabel:
+                            prevStatus?.state === 'running' && prevStatus.deviceName
+                              ? `${prevStatus.activeBackend} · ${prevStatus.deviceName}`
+                              : 'Web Audio / AudioWorklet',
+                        };
                         try {
                           const res = await onConfigureNativeBackend({
                             deviceId: nativeDeviceId || undefined,
@@ -845,11 +937,36 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
                             sampleRateHz: resolveSessionSampleRate(diagnostics.audioEngine.projectSampleRate),
                             preferredBufferFrames: nativeBufferFrames,
                           });
-                          setNativeActionMsg(
-                            res.ok
-                              ? `Motor nativo activo: ${res.status.activeBackend} · ${res.status.deviceName ?? 'Default'} (${res.status.bufferFrames} smp @ ${res.status.sampleRateHz} Hz)`
-                              : res.error ?? 'No se pudo iniciar el backend nativo.'
-                          );
+                          if (res.status.diagnosticLogPath) {
+                            setDiagLogPath(res.status.diagnosticLogPath);
+                          }
+                          if (res.ok) {
+                            setNativeErrorDetails(null);
+                            setPreviousNativeConfig(prevSnapshot);
+                            setNativeActionMsg(
+                              `Motor nativo activo: ${res.status.activeBackend} · ${res.status.deviceName ?? 'Default'} (${res.status.bufferFrames} smp @ ${res.status.sampleRateHz} Hz)`
+                            );
+                          } else {
+                            setPreviousNativeConfig(prevSnapshot);
+                            const errMsg = res.error ?? 'No se pudo iniciar el backend nativo.';
+                            setNativeErrorDetails({
+                              message: errMsg,
+                              stage: res.errorStage ?? res.status.errorStage ?? undefined,
+                              code: res.errorCode ?? res.status.errorCode ?? undefined,
+                              dialogs: res.detectedDialogs ?? res.status.detectedDialogs ?? [],
+                            });
+                            setNativeActionMsg(errMsg);
+                          }
+                        } catch (err) {
+                          const errMsg =
+                            err instanceof Error ? err.message : 'Excepción iniciando el backend nativo.';
+                          setPreviousNativeConfig(prevSnapshot);
+                          setNativeErrorDetails({
+                            message: errMsg,
+                            stage: 'ui-configure',
+                            code: 'EXCEPTION',
+                          });
+                          setNativeActionMsg(errMsg);
                         } finally {
                           setNativeBusy(false);
                         }
@@ -868,6 +985,7 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
                         setNativeBusy(true);
                         try {
                           await onStopNativeBackend();
+                          setNativeErrorDetails(null);
                           setNativeActionMsg('Stream nativo detenido; Web Audio fallback restaurado.');
                         } finally {
                           setNativeBusy(false);
@@ -887,11 +1005,33 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
                         setNativeBusy(true);
                         try {
                           const res = await onRecoverNativeBackend();
-                          setNativeActionMsg(
-                            res.ok
-                              ? `Dispositivo recuperado (${res.status.activeBackend}).`
-                              : res.error ?? 'No se pudo recuperar el dispositivo nativo.'
-                          );
+                          if (res.status.diagnosticLogPath) {
+                            setDiagLogPath(res.status.diagnosticLogPath);
+                          }
+                          if (res.ok) {
+                            setNativeErrorDetails(null);
+                            setNativeActionMsg(
+                              `Dispositivo recuperado (${res.status.activeBackend}).`
+                            );
+                          } else {
+                            const errMsg = res.error ?? 'No se pudo recuperar el dispositivo nativo.';
+                            setNativeErrorDetails({
+                              message: errMsg,
+                              stage: res.errorStage ?? res.status.errorStage ?? undefined,
+                              code: res.errorCode ?? res.status.errorCode ?? undefined,
+                              dialogs: res.detectedDialogs ?? res.status.detectedDialogs ?? [],
+                            });
+                            setNativeActionMsg(errMsg);
+                          }
+                        } catch (err) {
+                          const errMsg =
+                            err instanceof Error ? err.message : 'Excepción al recuperar el dispositivo nativo.';
+                          setNativeErrorDetails({
+                            message: errMsg,
+                            stage: 'ui-recover',
+                            code: 'EXCEPTION',
+                          });
+                          setNativeActionMsg(errMsg);
                         } finally {
                           setNativeBusy(false);
                         }
@@ -936,7 +1076,7 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
                 )}
               </div>
 
-              {nativeActionMsg && (
+              {nativeActionMsg && !effectiveNativeError && (
                 <div
                   style={{ color: 'var(--case-ink)' }}
                   className="font-mono text-[10px]"
@@ -944,6 +1084,183 @@ export const ConnectionDiagnosticDialog: React.FC<ConnectionDiagnosticDialogProp
                   {nativeActionMsg}
                 </div>
               )}
+
+              {effectiveNativeError && (
+                <div
+                  role="alert"
+                  data-testid="native-error-diagnostic-box"
+                  style={{
+                    borderColor: 'var(--case-danger)',
+                    backgroundColor: 'var(--case-panel-2)',
+                    color: 'var(--case-ink)',
+                  }}
+                  className="p-2.5 rounded-[3px] border flex flex-col gap-1.5 font-mono text-[10px]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <strong style={{ color: 'var(--case-danger)' }}>
+                      Fallo de inicialización ASIO / Nativo
+                    </strong>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {effectiveNativeError.stage && (
+                        <span
+                          style={{ borderColor: 'var(--case-border-muted)', color: 'var(--case-ink)' }}
+                          className="px-1.5 py-0.5 rounded-[2px] border"
+                        >
+                          Etapa: {effectiveNativeError.stage}
+                        </span>
+                      )}
+                      {effectiveNativeError.code && (
+                        <span
+                          style={{ borderColor: 'var(--case-border-muted)', color: 'var(--case-ink)' }}
+                          className="px-1.5 py-0.5 rounded-[2px] border"
+                        >
+                          Código: {effectiveNativeError.code}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div>{effectiveNativeError.message}</div>
+                  {effectiveNativeError.dialogs.length > 0 && (
+                    <div
+                      style={{
+                        borderColor: 'var(--case-accent-2)',
+                        backgroundColor: 'var(--case-panel)',
+                      }}
+                      className="p-1.5 rounded-[2px] border flex flex-col gap-0.5"
+                    >
+                      <strong>
+                        Posible ventana modal oculta o bloqueada detectada en el proceso del driver:
+                      </strong>
+                      {effectiveNativeError.dialogs.map((d, idx) => (
+                        <div key={idx} className="break-all">
+                          • {d}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div style={{ color: 'var(--case-ink-muted)' }}>
+                    <strong>Web Audio / AudioWorklet sigue activo como alternativa (fallback explícito).</strong>
+                  </div>
+                  {previousNativeConfig && (onConfigureNativeBackend || onStopNativeBackend) && (
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        data-testid="native-revert-prev-btn"
+                        disabled={nativeBusy || isTransportBusy}
+                        onClick={async () => {
+                          setNativeBusy(true);
+                          setNativeActionMsg(null);
+                          try {
+                            if (
+                              previousNativeConfig.backendPreference === 'web-audioworklet' &&
+                              onStopNativeBackend
+                            ) {
+                              await onStopNativeBackend();
+                              setNativeBackendPref('web-audioworklet');
+                              setNativeErrorDetails(null);
+                              setNativeActionMsg(
+                                'Se volvió al backend anterior (Web Audio / AudioWorklet).'
+                              );
+                            } else if (onConfigureNativeBackend) {
+                              const restore = previousNativeConfig;
+                              const res = await onConfigureNativeBackend({
+                                backendPreference: restore.backendPreference,
+                                deviceId: restore.deviceId || undefined,
+                                sampleRateHz: restore.sampleRateHz,
+                                preferredBufferFrames: restore.bufferFrames,
+                              });
+                              setNativeBackendPref(restore.backendPreference);
+                              setNativeDeviceId(restore.deviceId);
+                              setNativeBufferFrames(restore.bufferFrames);
+                              if (res.ok) {
+                                setNativeErrorDetails(null);
+                                setNativeActionMsg(
+                                  `Dispositivo anterior restaurado: ${restore.deviceLabel}.`
+                                );
+                              } else {
+                                setNativeErrorDetails({
+                                  message:
+                                    res.error ?? 'No se pudo restaurar el dispositivo anterior.',
+                                  stage: res.errorStage ?? res.status.errorStage ?? undefined,
+                                  code: res.errorCode ?? res.status.errorCode ?? undefined,
+                                  dialogs: res.detectedDialogs ?? res.status.detectedDialogs ?? [],
+                                });
+                              }
+                            }
+                          } finally {
+                            setNativeBusy(false);
+                          }
+                        }}
+                        className="case-drawn-btn px-2 py-1 text-[10px] font-mono font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        Volver al dispositivo anterior ({previousNativeConfig.deviceLabel})
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div
+                data-testid="native-diag-log-row"
+                style={{ borderColor: 'var(--case-border-muted)' }}
+                className="pt-1.5 border-t flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]"
+              >
+                <div style={{ color: 'var(--case-ink-muted)' }} className="min-w-0 break-all">
+                  Log ASIO:{' '}
+                  <span>
+                    {resolvedDiagLogPath ?? '%APPDATA%\\TEAC 144 Autónomo\\logs\\asio-diagnostic.log'}
+                  </span>
+                  {diagLogStatus && (
+                    <span className="ml-2" style={{ color: 'var(--case-ink)' }}>
+                      ({diagLogStatus})
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="native-open-log-folder-btn"
+                    onClick={async () => {
+                      const bridge = readGlobalNativeAudioBridge();
+                      if (!bridge?.openDiagnosticLogFolder) {
+                        setDiagLogStatus('No disponible en modo Web/Preview');
+                        return;
+                      }
+                      try {
+                        const res = await bridge.openDiagnosticLogFolder();
+                        if (res.path) setDiagLogPath((p) => p ?? res.path);
+                        setDiagLogStatus(res.ok ? 'Carpeta abierta' : res.error ?? 'Error al abrir carpeta');
+                      } catch {
+                        setDiagLogStatus('Error al abrir carpeta de log');
+                      }
+                    }}
+                    className="case-drawn-btn px-2 py-0.5 text-[10px] font-mono cursor-pointer"
+                  >
+                    Abrir carpeta de log
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="native-open-log-file-btn"
+                    onClick={async () => {
+                      const bridge = readGlobalNativeAudioBridge();
+                      if (!bridge?.openDiagnosticLogFile) {
+                        setDiagLogStatus('No disponible en modo Web/Preview');
+                        return;
+                      }
+                      try {
+                        const res = await bridge.openDiagnosticLogFile();
+                        if (res.path) setDiagLogPath(res.path);
+                        setDiagLogStatus(res.ok ? 'Archivo abierto' : res.error ?? 'Error al abrir log');
+                      } catch {
+                        setDiagLogStatus('Error al abrir log ASIO');
+                      }
+                    }}
+                    className="case-drawn-btn px-2 py-0.5 text-[10px] font-mono cursor-pointer"
+                  >
+                    Abrir log ASIO
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </div>

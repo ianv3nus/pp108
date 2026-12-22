@@ -205,6 +205,32 @@ const nativeAudioBridge = Object.freeze({
     totalCaptureSamples: number;
   }): Promise<Record<string, unknown>> =>
     ipcRenderer.invoke('teac144:asio:loopback-probe', params) as Promise<Record<string, unknown>>,
+  getDiagnosticLogInfo: (): Promise<{
+    logFilePath: string;
+    logsDir: string;
+    exists: boolean;
+    sizeBytes: number;
+    recentLines: string[];
+  }> =>
+    ipcRenderer.invoke('teac144:asio:diag-info') as Promise<{
+      logFilePath: string;
+      logsDir: string;
+      exists: boolean;
+      sizeBytes: number;
+      recentLines: string[];
+    }>,
+  openDiagnosticLogFolder: (): Promise<{ ok: boolean; path: string; error: string | null }> =>
+    ipcRenderer.invoke('teac144:asio:open-log-folder') as Promise<{
+      ok: boolean;
+      path: string;
+      error: string | null;
+    }>,
+  openDiagnosticLogFile: (): Promise<{ ok: boolean; path: string; error: string | null }> =>
+    ipcRenderer.invoke('teac144:asio:open-log-file') as Promise<{
+      ok: boolean;
+      path: string;
+      error: string | null;
+    }>,
 });
 
 contextBridge.exposeInMainWorld('teac144Desktop', desktopBridge);

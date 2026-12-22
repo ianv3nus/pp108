@@ -193,6 +193,16 @@ napi_value buildStatusObject(napi_env env, const AsioStatusSnapshot& st) {
   setProp(env, obj, "dspExecutionLocation", makeString(env, "dedicated-dsp-worker-thread"));
   setProp(env, obj, "zeroAllocRtVerified", makeBool(env, true));
   setProp(env, obj, "lastError", st.lastError.empty() ? makeNull(env) : makeString(env, st.lastError));
+  setProp(env, obj, "errorStage", st.errorStage.empty() ? makeNull(env) : makeString(env, st.errorStage));
+  setProp(env, obj, "errorCode", st.errorCode.empty() ? makeNull(env) : makeString(env, st.errorCode));
+  setProp(env, obj, "requestedSampleRateHz", makeUint32(env, st.requestedSampleRateHz));
+  setProp(env, obj, "requestedBufferFrames", makeUint32(env, st.requestedBufferFrames));
+  napi_value dlgArr = nullptr;
+  napi_create_array_with_length(env, st.detectedDialogs.size(), &dlgArr);
+  for (std::size_t i = 0; i < st.detectedDialogs.size(); ++i) {
+    napi_set_element(env, dlgArr, static_cast<std::uint32_t>(i), makeString(env, st.detectedDialogs[i]));
+  }
+  setProp(env, obj, "detectedDialogs", dlgArr);
   return obj;
 }
 
@@ -203,6 +213,20 @@ napi_value buildOperationResultObject(napi_env env, const AsioOperationResult& r
   setProp(env, obj, "status", buildStatusObject(env, res.status));
   if (!res.error.empty()) {
     setProp(env, obj, "error", makeString(env, res.error));
+  }
+  if (!res.errorStage.empty()) {
+    setProp(env, obj, "errorStage", makeString(env, res.errorStage));
+  }
+  if (!res.errorCode.empty()) {
+    setProp(env, obj, "errorCode", makeString(env, res.errorCode));
+  }
+  if (!res.detectedDialogs.empty()) {
+    napi_value dlgArr = nullptr;
+    napi_create_array_with_length(env, res.detectedDialogs.size(), &dlgArr);
+    for (std::size_t i = 0; i < res.detectedDialogs.size(); ++i) {
+      napi_set_element(env, dlgArr, static_cast<std::uint32_t>(i), makeString(env, res.detectedDialogs[i]));
+    }
+    setProp(env, obj, "detectedDialogs", dlgArr);
   }
   if (res.hasCapabilities) {
     setProp(env, obj, "capabilities", buildCapabilitiesObject(env, res.capabilities));
@@ -474,9 +498,45 @@ napi_value fnPollLoopbackProbe(napi_env env, napi_callback_info /*info*/) {
   return obj;
 }
 
+napi_value fnSetDiagnosticLogPath(napi_env env, napi_callback_info info) {
+  std::size_t argc = 1;
+  napi_value args[1] = {};
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  if (argc < 1 || !args[0]) {
+    return makeBool(env, false);
+  }
+  napi_valuetype t = napi_undefined;
+  if (napi_typeof(env, args[0], &t) != napi_ok || t != napi_string) {
+    return makeBool(env, false);
+  }
+  std::size_t len = 0;
+  napi_get_value_string_utf8(env, args[0], nullptr, 0, &len);
+  std::string pathStr(len, '\0');
+  if (len > 0) {
+    napi_get_value_string_utf8(env, args[0], pathStr.data(), len + 1, &len);
+  }
+  auto& s = getAddonState();
+  s.host->setDiagnosticLogPath(pathStr);
+  return makeBool(env, true);
+}
+
+napi_value fnConsumeDiagnosticEvents(napi_env env, napi_callback_info /*info*/) {
+  auto& s = getAddonState();
+  const auto events = s.host->consumeDiagnosticEvents();
+  napi_value arr = nullptr;
+  napi_create_array_with_length(env, events.size(), &arr);
+  for (std::size_t i = 0; i < events.size(); ++i) {
+    napi_set_element(env, arr, static_cast<std::uint32_t>(i), makeString(env, events[i]));
+  }
+  return arr;
+}
+
 napi_value fnDispose(napi_env env, napi_callback_info /*info*/) {
   auto& s = getAddonState();
   s.host->dispose();
+  if (!s.host->isSafeToDestroy()) {
+    return makeBool(env, false);
+  }
   s.releaseRefs(env);
   return makeBool(env, true);
 }
@@ -514,15 +574,25 @@ void onEnvCleanup(void* arg) {
     }
   }
 
-  if (wasOwner) {
-    state->pipeline.detachSharedBuffers();
-  }
   if (hostToDispose) {
     hostToDispose->dispose();
-  }
-  if (hostToDestroy) {
+    if (wasOwner && hostToDispose->isSafeToDestroy()) {
+      state->pipeline.detachSharedBuffers();
+    }
+  } else if (hostToDestroy) {
     hostToDestroy->dispose();
-    hostToDestroy.reset();
+    if (hostToDestroy->isSafeToDestroy()) {
+      if (wasOwner) {
+        state->pipeline.detachSharedBuffers();
+      }
+      hostToDestroy.reset();
+    } else {
+      // Driver call remained wedged past timeout: keep host object alive to avoid UAF
+      // from detached STA thread or in-flight driver pointers during process exit.
+      (void)hostToDestroy.release();
+    }
+  } else if (wasOwner) {
+    state->pipeline.detachSharedBuffers();
   }
 }
 
@@ -554,6 +624,8 @@ napi_value initModule(napi_env env, napi_value exports) {
       {"armLoopbackProbe", nullptr, fnArmLoopbackProbe, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"pollLoopbackProbe", nullptr, fnPollLoopbackProbe, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"dispose", nullptr, fnDispose, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"setDiagnosticLogPath", nullptr, fnSetDiagnosticLogPath, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"consumeDiagnosticEvents", nullptr, fnConsumeDiagnosticEvents, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
   napi_define_properties(env, exports, sizeof(props) / sizeof(props[0]), props);
   return exports;

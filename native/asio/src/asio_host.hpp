@@ -76,11 +76,19 @@ struct AsioStatusSnapshot {
   std::uint32_t workerDeadlineMisses = 0;
   std::uint32_t duplexBlocksProcessed = 0;
   std::string lastError;
+  std::string errorStage;
+  std::string errorCode;
+  std::vector<std::string> detectedDialogs;
+  std::uint32_t requestedSampleRateHz = 0;
+  std::uint32_t requestedBufferFrames = 0;
 };
 
 struct AsioOperationResult {
   bool ok = false;
   std::string error;
+  std::string errorStage;
+  std::string errorCode;
+  std::vector<std::string> detectedDialogs;
   AsioStatusSnapshot status;
   bool hasCapabilities = false;
   AsioCapabilities capabilities;
@@ -167,6 +175,9 @@ class IAsioHost {
   virtual bool refreshLatencies() = 0;
   virtual AsioStatusSnapshot getStatus() const = 0;
   virtual bool getCapabilities(AsioCapabilities& out) const = 0;
+  virtual void setDiagnosticLogPath(const std::string& /*filePath*/) {}
+  virtual std::vector<std::string> consumeDiagnosticEvents() { return {}; }
+  virtual bool isSafeToDestroy() const noexcept { return true; }
   virtual void dispose() = 0;
 };
 

@@ -102,6 +102,12 @@ export interface NativeAudioEngineStatus {
   deviceDisconnectCount: number;
   dspSynced: boolean;
   lastError: string | null;
+  errorStage?: string | null;
+  errorCode?: string | null;
+  detectedDialogs?: string[];
+  requestedSampleRateHz?: number;
+  requestedBufferFrames?: number;
+  diagnosticLogPath?: string | null;
   dspExecutionLocation?: NativeDspExecutionLocation;
   dspAvgUs?: number;
   dspP95Us?: number;
@@ -154,6 +160,9 @@ export interface NativeAudioStartResult {
   ok: boolean;
   status: NativeAudioEngineStatus;
   error?: string;
+  errorStage?: string;
+  errorCode?: string;
+  detectedDialogs?: string[];
 }
 
 export interface NativeLoopbackProbeRequest {
@@ -215,4 +224,13 @@ export interface CaseNativeAudioBridgeGlobal {
   runNativeLoopbackProbe?(
     params: NativeLoopbackProbeRequest
   ): Promise<NativeLoopbackProbeResponse>;
+  getDiagnosticLogInfo?(): Promise<{
+    logFilePath: string;
+    logsDir: string;
+    exists: boolean;
+    sizeBytes: number;
+    recentLines: string[];
+  }>;
+  openDiagnosticLogFolder?(): Promise<{ ok: boolean; path: string; error: string | null }>;
+  openDiagnosticLogFile?(): Promise<{ ok: boolean; path: string; error: string | null }>;
 }

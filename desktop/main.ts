@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, protocol, session, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DesktopAsioManager } from './asioManager';
@@ -220,18 +220,23 @@ let asioManager: DesktopAsioManager | null = null;
 
 function ensureAsioManager(): DesktopAsioManager {
   if (!asioManager) {
-    asioManager = new DesktopAsioManager(app.getAppPath(), process.resourcesPath, {
-      onDspOutbound: (msg) => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('teac144:asio:dsp-outbound', msg);
-        }
+    asioManager = new DesktopAsioManager(
+      app.getAppPath(),
+      process.resourcesPath,
+      {
+        onDspOutbound: (msg) => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('teac144:asio:dsp-outbound', msg);
+          }
+        },
+        onStatusChange: (status) => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('teac144:asio:status', status);
+          }
+        },
       },
-      onStatusChange: (status) => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('teac144:asio:status', status);
-        }
-      },
-    });
+      app.getPath('userData')
+    );
   }
   return asioManager;
 }
@@ -257,6 +262,9 @@ function registerIpcHandlers(): void {
     'teac144:asio:recover',
     'teac144:asio:control-panel',
     'teac144:asio:loopback-probe',
+    'teac144:asio:diag-info',
+    'teac144:asio:open-log-folder',
+    'teac144:asio:open-log-file',
   ];
   for (const ch of channels) {
     ipcMain.removeHandler(ch);
@@ -289,6 +297,26 @@ function registerIpcHandlers(): void {
       }
     ) => ensureAsioManager().runNativeLoopbackProbe(req)
   );
+  ipcMain.handle('teac144:asio:diag-info', () => ensureAsioManager().getDiagnosticLogInfo(150));
+  ipcMain.handle('teac144:asio:open-log-folder', async () => {
+    const dir = ensureAsioManager().getDiagnosticLogsDir();
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const err = await shell.openPath(dir);
+      return { ok: err === '', path: dir, error: err || null };
+    } catch (e) {
+      return { ok: false, path: dir, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+  ipcMain.handle('teac144:asio:open-log-file', async () => {
+    const file = ensureAsioManager().getDiagnosticLogPath();
+    try {
+      const err = await shell.openPath(file);
+      return { ok: err === '', path: file, error: err || null };
+    } catch (e) {
+      return { ok: false, path: file, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
   ipcMain.on('teac144:asio:dsp-inbound', (_event, msg: unknown) => {
     ensureAsioManager().sendDspMessage(msg);
   });

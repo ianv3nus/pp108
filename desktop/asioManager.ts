@@ -12,6 +12,7 @@ import {
   type AsioWorkerInitData,
   type AsioWorkerStats,
 } from './asioSharedLayout';
+import { AsioDiagnosticLogger, type AsioDiagnosticLogInfo } from './asioDiagnosticLogger';
 
 export interface AsioHostInfo {
   platform: 'windows' | 'macos' | 'linux' | 'unknown';
@@ -77,6 +78,8 @@ export interface AsioNativeAddon {
     captured: Float32Array | null;
   };
   dispose(): boolean;
+  setDiagnosticLogPath?(filePath: string): boolean;
+  consumeDiagnosticEvents?(): string[];
 }
 
 export interface AsioManagerCallbacks {
@@ -101,6 +104,7 @@ export class DesktopAsioManager {
   private readonly appPath: string;
   private readonly resourcesPath: string;
   private readonly callbacks: AsioManagerCallbacks;
+  private readonly logger: AsioDiagnosticLogger;
 
   private addon: AsioNativeAddon | null = null;
   private addonPath: string | null = null;
@@ -135,10 +139,25 @@ export class DesktopAsioManager {
   private dspNeedsResync = false;
   private stopAckWaiters: Array<() => void> = [];
 
-  constructor(appPath: string, resourcesPath: string, callbacks: AsioManagerCallbacks) {
+  constructor(
+    appPath: string,
+    resourcesPath: string,
+    callbacks: AsioManagerCallbacks,
+    userDataPath?: string
+  ) {
     this.appPath = appPath;
     this.resourcesPath = resourcesPath;
     this.callbacks = callbacks;
+    this.logger = new AsioDiagnosticLogger(userDataPath || process.cwd());
+    this.logger.log('INFO', 'session', 'TEAC 144 Desktop ASIO manager initialized', {
+      platform: process.platform,
+      arch: process.arch,
+      electronVersion: process.versions.electron ?? null,
+      nodeVersion: process.versions.node,
+      appPath,
+      resourcesPath,
+      logFilePath: this.logger.getLogFilePath(),
+    });
     this.tryLoadAddon();
   }
 
@@ -152,7 +171,9 @@ export class DesktopAsioManager {
 
   private tryLoadAddon(): void {
     const req = createRequire(__filename);
-    for (const candidate of this.resolveAddonCandidates()) {
+    const candidates = this.resolveAddonCandidates();
+    this.logger.log('INFO', 'addon-load', 'Scanning native addon candidates', { candidates });
+    for (const candidate of candidates) {
       if (!fs.existsSync(candidate)) continue;
       try {
         const mod = req(candidate) as AsioNativeAddon;
@@ -169,17 +190,66 @@ export class DesktopAsioManager {
           this.addon = mod;
           this.addonPath = candidate;
           this.addonLoadError = null;
+          if (typeof mod.setDiagnosticLogPath === 'function') {
+            try {
+              mod.setDiagnosticLogPath(this.logger.getLogFilePath());
+            } catch (err) {
+              this.logger.log('WARN', 'addon-load', 'setDiagnosticLogPath failed', {
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
+          }
+          let hostInfo: AsioHostInfo | null = null;
+          try {
+            hostInfo = mod.getHostInfo();
+          } catch (err) {
+            this.logger.log('WARN', 'addon-load', 'getHostInfo threw', {
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+          this.logger.log('INFO', 'addon-load', 'Native addon loaded successfully', {
+            addonPath: candidate,
+            hasDiagnosticHooks: typeof mod.setDiagnosticLogPath === 'function',
+            hostInfo,
+          });
           return;
         }
         this.addonLoadError = `Addon ASIO incompleto en ${candidate}: faltan funciones requeridas.`;
+        this.logger.log('ERROR', 'addon-load', this.addonLoadError);
       } catch (err) {
         this.addonLoadError = err instanceof Error ? err.message : String(err);
+        this.logger.log('ERROR', 'addon-load', 'Failed to load native addon candidate', {
+          candidate,
+          error: this.addonLoadError,
+        });
       }
     }
     if (!this.addonLoadError) {
       this.addonLoadError =
         'Addon nativo teac144_asio.node no encontrado. Compilalo en Windows x64 con ASIO_SDK_DIR y "npm run build:asio".';
+      this.logger.log('WARN', 'addon-load', this.addonLoadError);
     }
+  }
+
+  public getDiagnosticLogInfo(maxLines = 120): AsioDiagnosticLogInfo {
+    return this.logger.getInfo(maxLines);
+  }
+
+  public getDiagnosticLogPath(): string {
+    return this.logger.getLogFilePath();
+  }
+
+  public getDiagnosticLogsDir(): string {
+    return this.logger.getLogsDir();
+  }
+
+  public logDiagnostic(
+    level: 'INFO' | 'WARN' | 'ERROR',
+    stage: string,
+    message: string,
+    details?: Record<string, unknown>
+  ): void {
+    this.logger.log(level, stage, message, details);
   }
 
   private ensureSharedBuffers(): boolean {
@@ -262,18 +332,23 @@ export class DesktopAsioManager {
         status.dspSynced = false;
         this.callbacks.onStatusChange(status);
       } else if (ev.type === 'error') {
+        this.logger.log('ERROR', 'dsp-worker', ev.message);
         const status = this.getStatus();
         status.lastError = ev.message;
         this.callbacks.onStatusChange(status);
       }
     });
     worker.on('error', (err) => {
+      this.logger.log('ERROR', 'dsp-worker', `Uncaught worker error: ${err.message}`);
       const status = this.getStatus();
       status.state = 'error';
       status.lastError = `Error en worker DSP ASIO: ${err.message}`;
       this.callbacks.onStatusChange(status);
     });
-    worker.on('exit', () => {
+    worker.on('exit', (code) => {
+      if (code !== 0) {
+        this.logger.log('WARN', 'dsp-worker', `DSP worker exited with code ${code}`);
+      }
       this.worker = null;
       this.workerReady = false;
       while (this.stopAckWaiters.length > 0) {
@@ -369,6 +444,7 @@ export class DesktopAsioManager {
       dspExecutionLocation: 'dedicated-dsp-worker-thread',
       zeroAllocRtVerified: true,
       lastError: reason,
+      diagnosticLogPath: this.logger.getLogFilePath(),
     };
   }
 
@@ -419,12 +495,52 @@ export class DesktopAsioManager {
       renderSabOverflowDrops: this.latestWorkerStats.renderSabOverflowDrops,
       workerDeadlineMisses: this.latestWorkerStats.workerDeadlineMisses,
       dspExecutionLocation: 'dedicated-dsp-worker-thread',
+      diagnosticLogPath: this.logger.getLogFilePath(),
     };
   }
 
   public async enumerateDevices(): Promise<Array<Record<string, unknown>>> {
-    if (!this.addon) return [];
-    return this.addon.enumerateDrivers();
+    if (!this.addon) {
+      this.logger.log('WARN', 'enumerate', 'enumerateDevices called without native addon', {
+        error: this.addonLoadError,
+      });
+      return [];
+    }
+    this.logger.log('INFO', 'enumerate', 'Starting ASIO driver enumeration');
+    try {
+      const list = this.addon.enumerateDrivers();
+      const presonus = list.filter((d) => {
+        const hay = `${d.name ?? ''} ${d.driverName ?? ''} ${d.manufacturerHint ?? ''}`.toLowerCase();
+        return hay.includes('presonus') || hay.includes('audiobox');
+      });
+      this.logger.log('INFO', 'enumerate', `Enumerated ${list.length} ASIO driver(s)`, {
+        presonusDetected: presonus.length > 0,
+        presonusDrivers: presonus.map((d) => ({
+          id: d.id,
+          name: d.name,
+          driverName: d.driverName,
+          available: d.available,
+          unavailableReason: d.unavailableReason ?? null,
+        })),
+        drivers: list.map((d) => ({
+          id: d.id,
+          name: d.name,
+          driverName: d.driverName,
+          available: d.available,
+          in: d.maxInputChannels,
+          out: d.maxOutputChannels,
+          rates: d.supportedSampleRatesHz,
+          buffers: d.supportedBufferFrames,
+          unavailableReason: d.unavailableReason ?? null,
+        })),
+      });
+      return list;
+    } catch (err) {
+      this.logger.log('ERROR', 'enumerate', 'Exception during enumerateDrivers()', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return [];
+    }
   }
 
   public async configureAndStart(config: {
@@ -433,14 +549,23 @@ export class DesktopAsioManager {
     preferredBufferFrames: number;
     channelCount?: number;
   }): Promise<{ ok: boolean; status: Record<string, unknown>; error?: string }> {
+    this.logger.log('INFO', 'start', 'configureAndStart requested', {
+      deviceId: config.deviceId ?? null,
+      requestedSampleRateHz: config.sampleRateHz,
+      requestedBufferFrames: config.preferredBufferFrames,
+      channelCount: config.channelCount ?? null,
+    });
+
     if (!this.addon) {
       const error = this.addonLoadError ?? 'Addon nativo ASIO no disponible.';
+      this.logger.log('ERROR', 'start', `Native addon unavailable; Web Audio fallback remains active: ${error}`);
       const status = this.buildUnavailableStatus(error);
       this.callbacks.onStatusChange(status);
       return { ok: false, status, error };
     }
     if (!this.ensureSharedBuffers()) {
       const error = 'No se pudieron vincular los SharedArrayBuffers lock-free con el addon ASIO.';
+      this.logger.log('ERROR', 'start', error);
       const status = this.buildUnavailableStatus(error);
       this.callbacks.onStatusChange(status);
       return { ok: false, status, error };
@@ -448,20 +573,48 @@ export class DesktopAsioManager {
 
     // Ensure any running worker finishes its in-flight drain before addon.start() resets SAB rings.
     await this.stopWorkerAndWaitAck();
-    const res = this.addon.start({
-      deviceId: config.deviceId,
-      sampleRateHz: config.sampleRateHz,
-      preferredBufferFrames: config.preferredBufferFrames,
-      channelCount: config.channelCount,
-    });
+    let res: ReturnType<AsioNativeAddon['start']>;
+    try {
+      res = this.addon.start({
+        deviceId: config.deviceId,
+        sampleRateHz: config.sampleRateHz,
+        preferredBufferFrames: config.preferredBufferFrames,
+        channelCount: config.channelCount,
+      });
+    } catch (err) {
+      const error = `Excepción al iniciar ASIO: ${err instanceof Error ? err.message : String(err)}`;
+      this.logger.log('ERROR', 'start', `${error} (Web Audio fallback remains active)`);
+      const status = this.getStatus();
+      status.state = 'error';
+      status.lastError = error;
+      this.callbacks.onStatusChange(status);
+      return { ok: false, status, error };
+    }
 
     if (res.ok) {
       const activeSr = Number(res.status.sampleRateHz) || config.sampleRateHz;
       const activeBuf = Number(res.status.bufferFrames) || config.preferredBufferFrames;
+      this.logger.log('INFO', 'start', 'ASIO stream started successfully', {
+        deviceName: res.status.deviceName ?? null,
+        driverName: res.status.driverName ?? null,
+        requestedSampleRateHz: config.sampleRateHz,
+        actualSampleRateHz: activeSr,
+        requestedBufferFrames: config.preferredBufferFrames,
+        actualBufferFrames: activeBuf,
+        reportedInputLatencyMs: res.status.reportedInputLatencyMs ?? null,
+        reportedOutputLatencyMs: res.status.reportedOutputLatencyMs ?? null,
+      });
       this.ensureWorker(activeSr, activeBuf);
       this.postWorker({ type: 'resetStats' });
       this.postWorker({ type: 'start' });
       this.startMonitorTimer();
+    } else {
+      this.logger.log('ERROR', 'start', 'ASIO start failed; Web Audio fallback remains active', {
+        error: res.error ?? null,
+        errorStage: res.status.errorStage ?? null,
+        errorCode: res.status.errorCode ?? null,
+        detectedDialogs: res.status.detectedDialogs ?? [],
+      });
     }
 
     const merged = this.getStatus();
@@ -470,10 +623,21 @@ export class DesktopAsioManager {
   }
 
   public async stopStream(): Promise<Record<string, unknown>> {
+    this.logger.log('INFO', 'stop', 'stopStream requested');
     this.stopMonitorTimer();
     await this.stopWorkerAndWaitAck();
     if (this.addon) {
-      this.addon.stop();
+      try {
+        const stopRes = this.addon.stop();
+        this.logger.log(stopRes.ok ? 'INFO' : 'WARN', 'stop', 'addon.stop() finished', {
+          ok: stopRes.ok,
+          error: stopRes.error ?? null,
+        });
+      } catch (err) {
+        this.logger.log('ERROR', 'stop', 'Exception during addon.stop()', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
     const merged = this.getStatus();
     this.callbacks.onStatusChange(merged);
@@ -485,19 +649,40 @@ export class DesktopAsioManager {
     status: Record<string, unknown>;
     error?: string;
   }> {
+    this.logger.log('INFO', 'recover', 'recoverDevice requested');
     if (!this.addon) {
       const error = this.addonLoadError ?? 'Addon nativo ASIO no disponible.';
+      this.logger.log('ERROR', 'recover', error);
       return { ok: false, status: this.buildUnavailableStatus(error), error };
     }
     // Wait until worker finishes any in-flight drain before native recover resets SAB rings.
     await this.stopWorkerAndWaitAck();
-    const res = this.addon.recover();
+    let res: ReturnType<AsioNativeAddon['recover']>;
+    try {
+      res = this.addon.recover();
+    } catch (err) {
+      const error = `Excepción al recuperar ASIO: ${err instanceof Error ? err.message : String(err)}`;
+      this.logger.log('ERROR', 'recover', error);
+      const status = this.getStatus();
+      status.state = 'error';
+      status.lastError = error;
+      this.callbacks.onStatusChange(status);
+      return { ok: false, status, error };
+    }
     if (res.ok) {
       const activeSr = Number(res.status.sampleRateHz) || 48000;
       const activeBuf = Number(res.status.bufferFrames) || 128;
+      this.logger.log('INFO', 'recover', 'ASIO device recovered', { activeSr, activeBuf });
       this.ensureWorker(activeSr, activeBuf);
       this.postWorker({ type: 'start' });
       this.startMonitorTimer();
+    } else {
+      this.logger.log('ERROR', 'recover', 'ASIO recover failed', {
+        error: res.error ?? null,
+        errorStage: res.status.errorStage ?? null,
+        errorCode: res.status.errorCode ?? null,
+        detectedDialogs: res.status.detectedDialogs ?? [],
+      });
     }
     const merged = this.getStatus();
     this.callbacks.onStatusChange(merged);
@@ -509,12 +694,23 @@ export class DesktopAsioManager {
     status: Record<string, unknown>;
     error?: string;
   }> {
+    this.logger.log('INFO', 'controlPanel', 'openControlPanel requested');
     if (!this.addon) {
       const error = this.addonLoadError ?? 'Addon nativo ASIO no disponible.';
       return { ok: false, status: this.buildUnavailableStatus(error), error };
     }
-    const res = this.addon.openControlPanel();
-    return { ok: res.ok, status: this.getStatus(), error: res.error };
+    try {
+      const res = this.addon.openControlPanel();
+      this.logger.log(res.ok ? 'INFO' : 'WARN', 'controlPanel', 'openControlPanel completed', {
+        ok: res.ok,
+        error: res.error ?? null,
+      });
+      return { ok: res.ok, status: this.getStatus(), error: res.error };
+    } catch (err) {
+      const error = `Excepción al abrir panel ASIO: ${err instanceof Error ? err.message : String(err)}`;
+      this.logger.log('ERROR', 'controlPanel', error);
+      return { ok: false, status: this.getStatus(), error };
+    }
   }
 
   public sendDspMessage(msg: unknown): void {
