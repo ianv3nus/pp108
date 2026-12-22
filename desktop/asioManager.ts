@@ -109,6 +109,7 @@ export class DesktopAsioManager {
   private addon: AsioNativeAddon | null = null;
   private addonPath: string | null = null;
   private addonLoadError: string | null = null;
+  private addonLoadAttempted = false;
 
   private ctrlSab: SharedArrayBuffer | null = null;
   private captureSab: SharedArrayBuffer | null = null;
@@ -149,7 +150,7 @@ export class DesktopAsioManager {
     this.resourcesPath = resourcesPath;
     this.callbacks = callbacks;
     this.logger = new AsioDiagnosticLogger(userDataPath || process.cwd());
-    this.logger.log('INFO', 'session', 'TEAC 144 Desktop ASIO manager initialized', {
+    this.logger.log('INFO', 'session', 'TEAC 144 Desktop ASIO manager created (lazy addon loading)', {
       platform: process.platform,
       arch: process.arch,
       electronVersion: process.versions.electron ?? null,
@@ -158,7 +159,14 @@ export class DesktopAsioManager {
       resourcesPath,
       logFilePath: this.logger.getLogFilePath(),
     });
+  }
+
+  private ensureAddonLoaded(): AsioNativeAddon | null {
+    if (this.addon) return this.addon;
+    if (this.addonLoadAttempted) return null;
+    this.addonLoadAttempted = true;
     this.tryLoadAddon();
+    return this.addon;
   }
 
   private resolveAddonCandidates(): string[] {
@@ -500,7 +508,8 @@ export class DesktopAsioManager {
   }
 
   public async enumerateDevices(): Promise<Array<Record<string, unknown>>> {
-    if (!this.addon) {
+    const addon = this.ensureAddonLoaded();
+    if (!addon) {
       this.logger.log('WARN', 'enumerate', 'enumerateDevices called without native addon', {
         error: this.addonLoadError,
       });
@@ -508,7 +517,7 @@ export class DesktopAsioManager {
     }
     this.logger.log('INFO', 'enumerate', 'Starting ASIO driver enumeration');
     try {
-      const list = this.addon.enumerateDrivers();
+      const list = addon.enumerateDrivers();
       const presonus = list.filter((d) => {
         const hay = `${d.name ?? ''} ${d.driverName ?? ''} ${d.manufacturerHint ?? ''}`.toLowerCase();
         return hay.includes('presonus') || hay.includes('audiobox');
@@ -556,7 +565,8 @@ export class DesktopAsioManager {
       channelCount: config.channelCount ?? null,
     });
 
-    if (!this.addon) {
+    const addon = this.ensureAddonLoaded();
+    if (!addon) {
       const error = this.addonLoadError ?? 'Addon nativo ASIO no disponible.';
       this.logger.log('ERROR', 'start', `Native addon unavailable; Web Audio fallback remains active: ${error}`);
       const status = this.buildUnavailableStatus(error);
@@ -575,7 +585,7 @@ export class DesktopAsioManager {
     await this.stopWorkerAndWaitAck();
     let res: ReturnType<AsioNativeAddon['start']>;
     try {
-      res = this.addon.start({
+      res = addon.start({
         deviceId: config.deviceId,
         sampleRateHz: config.sampleRateHz,
         preferredBufferFrames: config.preferredBufferFrames,
@@ -650,7 +660,8 @@ export class DesktopAsioManager {
     error?: string;
   }> {
     this.logger.log('INFO', 'recover', 'recoverDevice requested');
-    if (!this.addon) {
+    const addon = this.ensureAddonLoaded();
+    if (!addon) {
       const error = this.addonLoadError ?? 'Addon nativo ASIO no disponible.';
       this.logger.log('ERROR', 'recover', error);
       return { ok: false, status: this.buildUnavailableStatus(error), error };
@@ -659,7 +670,7 @@ export class DesktopAsioManager {
     await this.stopWorkerAndWaitAck();
     let res: ReturnType<AsioNativeAddon['recover']>;
     try {
-      res = this.addon.recover();
+      res = addon.recover();
     } catch (err) {
       const error = `Excepción al recuperar ASIO: ${err instanceof Error ? err.message : String(err)}`;
       this.logger.log('ERROR', 'recover', error);
@@ -695,12 +706,13 @@ export class DesktopAsioManager {
     error?: string;
   }> {
     this.logger.log('INFO', 'controlPanel', 'openControlPanel requested');
-    if (!this.addon) {
+    const addon = this.ensureAddonLoaded();
+    if (!addon) {
       const error = this.addonLoadError ?? 'Addon nativo ASIO no disponible.';
       return { ok: false, status: this.buildUnavailableStatus(error), error };
     }
     try {
-      const res = this.addon.openControlPanel();
+      const res = addon.openControlPanel();
       this.logger.log(res.ok ? 'INFO' : 'WARN', 'controlPanel', 'openControlPanel completed', {
         ok: res.ok,
         error: res.error ?? null,

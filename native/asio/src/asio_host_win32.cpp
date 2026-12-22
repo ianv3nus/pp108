@@ -1371,7 +1371,8 @@ static CwCallbackGate g_cwCallbackGate{};
 class Win32CwAsioHost final : public IAsioHost {
  public:
   explicit Win32CwAsioHost(SabAudioPipeline& pipeline) : pipeline_(pipeline) {
-    startStaThread();
+    // Lazy STA initialization: do NOT spawn COM threads or create Win32 windows
+    // during addon require() / app startup.
   }
 
   ~Win32CwAsioHost() override {
@@ -1380,6 +1381,9 @@ class Win32CwAsioHost final : public IAsioHost {
   }
 
   bool isSafeToDestroy() const noexcept override {
+    if (!staStarted_.load(std::memory_order_acquire)) {
+      return true;
+    }
     return !staBusy_.load(std::memory_order_acquire) &&
            !staWedged_.load(std::memory_order_acquire);
   }
@@ -1463,6 +1467,11 @@ class Win32CwAsioHost final : public IAsioHost {
 
   AsioOperationResult stop() override {
     AsioOperationResult res;
+    if (!staStarted_.load(std::memory_order_acquire)) {
+      res.ok = true;
+      res.status = buildStatusSnapshot();
+      return res;
+    }
     std::string failReason;
     std::vector<std::string> dialogs;
     const std::string activeName = getActiveDeviceNameCopy();
@@ -1587,6 +1596,9 @@ class Win32CwAsioHost final : public IAsioHost {
   }
 
   bool refreshLatencies() override {
+    if (!staStarted_.load(std::memory_order_acquire)) {
+      return false;
+    }
     bool out = false;
     std::string failReason;
     std::vector<std::string> dialogs;
@@ -1626,6 +1638,9 @@ class Win32CwAsioHost final : public IAsioHost {
   }
 
   void dispose() override {
+    if (!staStarted_.load(std::memory_order_acquire)) {
+      return;
+    }
     int dummy = 0;
     std::string failReason;
     std::vector<std::string> dialogs;
@@ -1866,8 +1881,29 @@ class Win32CwAsioHost final : public IAsioHost {
     });
   }
 
+  bool ensureStaThreadStarted() {
+    if (staStarted_.load(std::memory_order_acquire)) {
+      return !staShuttingDown_.load(std::memory_order_acquire) &&
+             !staWedged_.load(std::memory_order_acquire);
+    }
+    std::lock_guard<std::mutex> lock(staLifecycleMu_);
+    if (staShuttingDown_.load(std::memory_order_acquire) ||
+        staWedged_.load(std::memory_order_acquire)) {
+      return false;
+    }
+    if (!staStarted_.load(std::memory_order_acquire)) {
+      startStaThread();
+      staStarted_.store(true, std::memory_order_release);
+    }
+    return true;
+  }
+
   void stopStaThread() {
     staShuttingDown_.store(true, std::memory_order_release);
+    std::lock_guard<std::mutex> lifeLock(staLifecycleMu_);
+    if (!staStarted_.load(std::memory_order_acquire)) {
+      return;
+    }
     {
       std::lock_guard<std::mutex> lock(staMutex_);
       staRunning_ = false;
@@ -1919,7 +1955,8 @@ class Win32CwAsioHost final : public IAsioHost {
       std::vector<std::string>& outDialogs,
       const std::shared_ptr<std::atomic<bool>>& timedOutFlag = nullptr) {
     if (staWedged_.load(std::memory_order_acquire) ||
-        staShuttingDown_.load(std::memory_order_acquire)) {
+        staShuttingDown_.load(std::memory_order_acquire) ||
+        !ensureStaThreadStarted()) {
       outFailReason = "El hilo ASIO está cerrándose o bloqueado en una llamada previa del driver.";
       diagLogger_.log("ERROR", stage, outFailReason);
       return false;
@@ -2862,7 +2899,9 @@ class Win32CwAsioHost final : public IAsioHost {
   SabAudioPipeline& pipeline_;
   AsioDiagLogger diagLogger_;
 
-  // Dedicated COM STA control thread with Win32 message pump & owned hidden host window
+  // Dedicated COM STA control thread with Win32 message pump & owned hidden host window (lazy start)
+  std::mutex staLifecycleMu_;
+  std::atomic<bool> staStarted_{false};
   std::thread staThread_;
   std::mutex staMutex_;
   std::queue<std::function<void()>> staQueue_;

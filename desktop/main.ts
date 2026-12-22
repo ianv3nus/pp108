@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, protocol, session, shell } from 'e
 import fs from 'node:fs';
 import path from 'node:path';
 import { DesktopAsioManager } from './asioManager';
+import { AsioDiagnosticLogger } from './asioDiagnosticLogger';
 
 const APP_ID = 'com.teac144.autonomo';
 const APP_NAME = 'TEAC 144 Autónomo';
@@ -217,6 +218,75 @@ function configurePermissions(devServerUrl: string | null): void {
 }
 
 let asioManager: DesktopAsioManager | null = null;
+let startupDiagLogger: AsioDiagnosticLogger | null = null;
+
+function getStartupDiagLogger(): AsioDiagnosticLogger {
+  if (!startupDiagLogger) {
+    startupDiagLogger = new AsioDiagnosticLogger(app.getPath('userData'));
+  }
+  return startupDiagLogger;
+}
+
+function detectDesktopPlatform(): 'windows' | 'macos' | 'linux' | 'unknown' {
+  switch (process.platform) {
+    case 'win32':
+      return 'windows';
+    case 'darwin':
+      return 'macos';
+    case 'linux':
+      return 'linux';
+    default:
+      return 'unknown';
+  }
+}
+
+function buildIdleNativeStatus(reason: string | null = null): Record<string, unknown> {
+  return {
+    connected: false,
+    hostProcessRunning: true,
+    platform: detectDesktopPlatform(),
+    buildPlatformSupported: process.platform === 'win32',
+    asioSdkCompiled: false,
+    state: 'uninitialized',
+    selectionMode: 'native-asio-bridge',
+    activeBackend: 'web-audioworklet',
+    deviceId: null,
+    deviceName: null,
+    driverName: null,
+    sampleRateHz: 48000,
+    bufferFrames: 128,
+    exclusiveMode: false,
+    synchronizedAdcDacCallback: false,
+    reportedInputLatencyMs: null,
+    reportedOutputLatencyMs: null,
+    callbackAvgUs: 0,
+    callbackP95Us: 0,
+    callbackP99Us: 0,
+    callbackMaxUs: 0,
+    callbackJitterUs: 0,
+    cpuLoadPercent: 0,
+    underruns: 0,
+    overruns: 0,
+    xrunRecoveryCount: 0,
+    deviceDisconnectCount: 0,
+    dspSynced: false,
+    dspExecutionLocation: 'dedicated-dsp-worker-thread',
+    zeroAllocRtVerified: true,
+    lastError: reason,
+    diagnosticLogPath: getStartupDiagLogger().getLogFilePath(),
+  };
+}
+
+function buildIdleHostInfo() {
+  return {
+    platform: detectDesktopPlatform(),
+    arch: process.arch,
+    buildPlatformSupported: process.platform === 'win32',
+    asioSdkCompiled: false,
+    unavailableReason: 'Inicialización ASIO desactivada al arranque; se carga solo al solicitarlo.',
+    candidateBufferSizes: [32, 64, 128, 256, 512, 1024],
+  };
+}
 
 function ensureAsioManager(): DesktopAsioManager {
   if (!asioManager) {
@@ -271,21 +341,67 @@ function registerIpcHandlers(): void {
   }
   ipcMain.removeAllListeners('teac144:asio:dsp-inbound');
 
-  ipcMain.handle('teac144:asio:host-info', () => ensureAsioManager().getHostInfo());
-  ipcMain.handle('teac144:asio:enumerate', () => ensureAsioManager().enumerateDevices());
-  ipcMain.handle('teac144:asio:capabilities', () => ensureAsioManager().getCapabilities());
-  ipcMain.handle('teac144:asio:status', () => ensureAsioManager().getStatus());
+  // Read-only startup/polling handlers MUST stay lazy and never load the native ASIO addon.
+  ipcMain.handle('teac144:asio:host-info', () =>
+    asioManager ? asioManager.getHostInfo() : buildIdleHostInfo()
+  );
+  ipcMain.handle('teac144:asio:capabilities', () =>
+    asioManager ? asioManager.getCapabilities() : null
+  );
+  ipcMain.handle('teac144:asio:status', () =>
+    asioManager ? asioManager.getStatus() : buildIdleNativeStatus(null)
+  );
+  ipcMain.handle('teac144:asio:stop', () =>
+    asioManager ? asioManager.stopStream() : buildIdleNativeStatus(null)
+  );
+  ipcMain.handle('teac144:asio:recover', () => {
+    if (!asioManager) {
+      const error = 'No hay ningún dispositivo ASIO inicializado en esta sesión.';
+      return { ok: false, status: buildIdleNativeStatus(error), error };
+    }
+    try {
+      return asioManager.recoverDevice();
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      getStartupDiagLogger().log('ERROR', 'ipc-recover', error);
+      return { ok: false, status: buildIdleNativeStatus(error), error };
+    }
+  });
+
+  // Explicit user-initiated ASIO operations load the native manager on demand and never throw to renderer.
+  ipcMain.handle('teac144:asio:enumerate', async () => {
+    try {
+      return await ensureAsioManager().enumerateDevices();
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      getStartupDiagLogger().log('ERROR', 'ipc-enumerate', error);
+      return [];
+    }
+  });
   ipcMain.handle(
     'teac144:asio:start',
-    (_event, config: { deviceId?: string; sampleRateHz: number; preferredBufferFrames: number; channelCount?: number }) =>
-      ensureAsioManager().configureAndStart(config)
+    async (_event, config: { deviceId?: string; sampleRateHz: number; preferredBufferFrames: number; channelCount?: number }) => {
+      try {
+        return await ensureAsioManager().configureAndStart(config);
+      } catch (e) {
+        const error = e instanceof Error ? e.message : String(e);
+        getStartupDiagLogger().log('ERROR', 'ipc-start', error);
+        return { ok: false, status: buildIdleNativeStatus(error), error };
+      }
+    }
   );
-  ipcMain.handle('teac144:asio:stop', () => ensureAsioManager().stopStream());
-  ipcMain.handle('teac144:asio:recover', () => ensureAsioManager().recoverDevice());
-  ipcMain.handle('teac144:asio:control-panel', () => ensureAsioManager().openControlPanel());
+  ipcMain.handle('teac144:asio:control-panel', async () => {
+    try {
+      return await ensureAsioManager().openControlPanel();
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      getStartupDiagLogger().log('ERROR', 'ipc-control-panel', error);
+      return { ok: false, status: buildIdleNativeStatus(error), error };
+    }
+  });
   ipcMain.handle(
     'teac144:asio:loopback-probe',
-    (
+    async (
       _event,
       req: {
         inputChannelIndex: number;
@@ -295,11 +411,46 @@ function registerIpcHandlers(): void {
         preSilenceSamples: number;
         totalCaptureSamples: number;
       }
-    ) => ensureAsioManager().runNativeLoopbackProbe(req)
+    ) => {
+      if (!asioManager) {
+        return {
+          ok: false,
+          captured: new Float32Array(0),
+          sampleRateHz: req.sampleRateHz,
+          bufferFrames: 128,
+          backend: 'native-asio-bridge',
+          driverName: '',
+          deviceName: '',
+          emitStartSampleIndex: 0,
+          underrunsDuringProbe: 0,
+          overrunsDuringProbe: 0,
+          error: 'El stream ASIO no está activo para ejecutar el loopback físico.',
+        };
+      }
+      try {
+        return await asioManager.runNativeLoopbackProbe(req);
+      } catch (e) {
+        const error = e instanceof Error ? e.message : String(e);
+        getStartupDiagLogger().log('ERROR', 'ipc-loopback-probe', error);
+        return {
+          ok: false,
+          captured: new Float32Array(0),
+          sampleRateHz: req.sampleRateHz,
+          bufferFrames: 128,
+          backend: 'native-asio-bridge',
+          driverName: '',
+          deviceName: '',
+          emitStartSampleIndex: 0,
+          underrunsDuringProbe: 0,
+          overrunsDuringProbe: 0,
+          error,
+        };
+      }
+    }
   );
-  ipcMain.handle('teac144:asio:diag-info', () => ensureAsioManager().getDiagnosticLogInfo(150));
+  ipcMain.handle('teac144:asio:diag-info', () => getStartupDiagLogger().getInfo(150));
   ipcMain.handle('teac144:asio:open-log-folder', async () => {
-    const dir = ensureAsioManager().getDiagnosticLogsDir();
+    const dir = getStartupDiagLogger().getLogsDir();
     try {
       fs.mkdirSync(dir, { recursive: true });
       const err = await shell.openPath(dir);
@@ -309,7 +460,7 @@ function registerIpcHandlers(): void {
     }
   });
   ipcMain.handle('teac144:asio:open-log-file', async () => {
-    const file = ensureAsioManager().getDiagnosticLogPath();
+    const file = getStartupDiagLogger().getLogFilePath();
     try {
       const err = await shell.openPath(file);
       return { ok: err === '', path: file, error: err || null };
@@ -318,7 +469,7 @@ function registerIpcHandlers(): void {
     }
   });
   ipcMain.on('teac144:asio:dsp-inbound', (_event, msg: unknown) => {
-    ensureAsioManager().sendDspMessage(msg);
+    asioManager?.sendDspMessage(msg);
   });
 }
 
@@ -347,8 +498,16 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
-  win.once('ready-to-show', () => {
+  let windowShown = false;
+  const showWindowSafely = () => {
+    if (windowShown || win.isDestroyed()) return;
+    windowShown = true;
     win.show();
+  };
+  const showFallbackTimer = setTimeout(showWindowSafely, 3500);
+  win.once('ready-to-show', () => {
+    clearTimeout(showFallbackTimer);
+    showWindowSafely();
   });
 
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -359,10 +518,26 @@ function createMainWindow(): BrowserWindow {
     }
   });
 
+  win.webContents.on('render-process-gone', (_event, details) => {
+    getStartupDiagLogger().log('ERROR', 'renderer', 'render-process-gone', {
+      reason: details.reason,
+      exitCode: details.exitCode,
+    });
+  });
+
+  win.on('unresponsive', () => {
+    getStartupDiagLogger().log('WARN', 'renderer', 'BrowserWindow became unresponsive');
+  });
+
   win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
     if (errorCode === -3) {
       return;
     }
+    getStartupDiagLogger().log('ERROR', 'renderer', 'did-fail-load', {
+      errorCode,
+      errorDescription,
+      validatedURL,
+    });
     dialog.showErrorBox(
       APP_NAME,
       `No se pudo cargar la aplicación (${errorCode}: ${errorDescription}).\nOrigen: ${validatedURL}`
@@ -370,6 +545,7 @@ function createMainWindow(): BrowserWindow {
   });
 
   win.on('closed', () => {
+    clearTimeout(showFallbackTimer);
     mainWindow = null;
   });
 
@@ -414,6 +590,11 @@ if (!gotSingleInstanceLock) {
     }
     configurePermissions(devServerUrl);
     registerIpcHandlers();
+    getStartupDiagLogger().log('INFO', 'startup', 'TEAC 144 window startup (lazy ASIO mode; Web Audio ready)', {
+      platform: process.platform,
+      arch: process.arch,
+      electronVersion: process.versions.electron ?? null,
+    });
     createMainWindow();
 
     app.on('activate', () => {
@@ -421,6 +602,18 @@ if (!gotSingleInstanceLock) {
         createMainWindow();
       }
     });
+  });
+
+  process.on('uncaughtException', (err) => {
+    getStartupDiagLogger().log('ERROR', 'main-uncaught', err?.message || String(err));
+  });
+
+  process.on('unhandledRejection', (reason) => {
+    getStartupDiagLogger().log(
+      'ERROR',
+      'main-unhandled-rejection',
+      reason instanceof Error ? reason.message : String(reason)
+    );
   });
 
   app.on('before-quit', () => {
