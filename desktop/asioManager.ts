@@ -156,12 +156,22 @@ export class DesktopAsioManager {
       if (!fs.existsSync(candidate)) continue;
       try {
         const mod = req(candidate) as AsioNativeAddon;
-        if (typeof mod.getHostInfo === 'function' && typeof mod.start === 'function') {
+        const requiredExports: Array<keyof AsioNativeAddon> = [
+          'getHostInfo',
+          'enumerateDrivers',
+          'attachSharedBuffers',
+          'start',
+          'stop',
+          'recover',
+          'dispose',
+        ];
+        if (requiredExports.every((fn) => typeof mod[fn] === 'function')) {
           this.addon = mod;
           this.addonPath = candidate;
           this.addonLoadError = null;
           return;
         }
+        this.addonLoadError = `Addon ASIO incompleto en ${candidate}: faltan funciones requeridas.`;
       } catch (err) {
         this.addonLoadError = err instanceof Error ? err.message : String(err);
       }
@@ -206,7 +216,12 @@ export class DesktopAsioManager {
     if (!this.ctrlSab || !this.captureSab || !this.renderSab) {
       return;
     }
-    const workerEntry = path.join(__dirname, 'asioDspWorker.cjs');
+    const rawWorkerEntry = path.join(__dirname, 'asioDspWorker.cjs');
+    const unpackedWorkerEntry = rawWorkerEntry.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
+    const workerEntry =
+      unpackedWorkerEntry !== rawWorkerEntry && fs.existsSync(unpackedWorkerEntry)
+        ? unpackedWorkerEntry
+        : rawWorkerEntry;
     if (!fs.existsSync(workerEntry)) {
       throw new Error(`Falta worker DSP compilado: ${workerEntry}`);
     }

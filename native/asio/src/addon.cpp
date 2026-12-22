@@ -20,6 +20,9 @@ struct AddonState {
   napi_ref ctrlRef = nullptr;
   napi_ref captureRef = nullptr;
   napi_ref renderRef = nullptr;
+  // Track which napi_env owns the active ASIO host/SABs so a closing Worker thread env
+  // never tears down the Electron main process's active ASIO session.
+  napi_env ownerEnv = nullptr;
 
   AddonState() : host(createPlatformAsioHost(pipeline)) {}
 
@@ -37,7 +40,15 @@ struct AddonState {
       napi_delete_reference(env, renderRef);
       renderRef = nullptr;
     }
+    if (ownerEnv == env) {
+      ownerEnv = nullptr;
+    }
   }
+};
+
+struct CleanupContext {
+  AddonState* state;
+  napi_env env;
 };
 
 AddonState& getAddonState() {
@@ -321,6 +332,7 @@ napi_value fnAttachSharedBuffers(napi_env env, napi_callback_info info) {
   napi_create_reference(env, args[0], 1, &s.ctrlRef);
   napi_create_reference(env, args[1], 1, &s.captureRef);
   napi_create_reference(env, args[2], 1, &s.renderRef);
+  s.ownerEnv = env;
   return makeBool(env, true);
 }
 
@@ -339,6 +351,9 @@ napi_value fnStart(napi_env env, napi_callback_info info) {
   }
 
   auto& s = getAddonState();
+  if (!s.ownerEnv) {
+    s.ownerEnv = env;
+  }
   return buildOperationResultObject(env, s.host->start(req));
 }
 
@@ -463,16 +478,22 @@ napi_value fnDispose(napi_env env, napi_callback_info /*info*/) {
 }
 
 void onEnvCleanup(void* arg) {
-  auto* state = static_cast<AddonState*>(arg);
-  if (state) {
+  auto* ctx = static_cast<CleanupContext*>(arg);
+  if (!ctx) return;
+  AddonState* state = ctx->state;
+  napi_env env = ctx->env;
+  delete ctx;
+  if (state && state->ownerEnv == env) {
     state->host->dispose();
     state->pipeline.detachSharedBuffers();
+    state->ownerEnv = nullptr;
   }
 }
 
 napi_value initModule(napi_env env, napi_value exports) {
   auto& s = getAddonState();
-  napi_add_env_cleanup_hook(env, onEnvCleanup, &s);
+  auto* ctx = new CleanupContext{&s, env};
+  napi_add_env_cleanup_hook(env, onEnvCleanup, ctx);
 
   const napi_property_descriptor props[] = {
       {"getHostInfo", nullptr, fnGetHostInfo, nullptr, nullptr, nullptr, napi_default, nullptr},

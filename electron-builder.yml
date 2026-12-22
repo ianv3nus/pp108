@@ -6,6 +6,8 @@ directories:
   output: release
 
 asar: true
+asarUnpack:
+  - desktop/dist/asioDspWorker.cjs
 npmRebuild: false
 buildDependenciesFromSource: false
 compression: maximum

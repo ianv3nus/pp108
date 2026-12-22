@@ -397,4 +397,32 @@ port.on('message', (cmd: AsioWorkerCommand) => {
   }
 });
 
+function warmupDisposableCore(): void {
+  const frames = activeBlockFrames;
+  const dummyCore = new WorkletProcessorCore(
+    activeSampleRateHz,
+    () => {},
+    undefined,
+    'teac-144',
+    {
+      projectSampleRate: initData.projectSampleRate,
+      performanceProfile: 'balanced',
+    }
+  );
+  const warmInputs = Array.from({ length: inCh }, () => new Float32Array(frames));
+  const discardL = new Float32Array(frames);
+  const discardR = new Float32Array(frames);
+  for (let b = 0; b < 64; b++) {
+    for (let i = 0; i < frames; i++) {
+      warmInputs[0][i] = Math.sin((b * frames + i) * 0.11) * 0.25;
+    }
+    dummyCore.process(warmInputs, discardL, discardR, frames);
+  }
+  dummyCore.handleMessage({ type: 'dispose' });
+}
+
+// Warm up V8 JIT paths using a throwaway silent core before signaling ready.
+// Leaves the real `core` instance completely untouched and writes zero audio to renderSab.
+warmupDisposableCore();
+
 postEvent({ type: 'ready' });

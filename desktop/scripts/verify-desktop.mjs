@@ -89,6 +89,7 @@ assert.ok(/artifactName:\s*TEAC144_SETUP\.exe/.test(builderCfg), 'electron-build
 assert.ok(/artifactName:\s*TEAC144_PORTABLE\.exe/.test(builderCfg), 'electron-builder.yml missing TEAC144_PORTABLE.exe');
 assert.ok(/- dist\/\*\*\/\*/.test(builderCfg), 'electron-builder.yml must include dist/**/*');
 assert.ok(/- desktop\/dist\/\*\*\/\*/.test(builderCfg), 'electron-builder.yml must include desktop/dist/**/*');
+assert.ok(/asarUnpack:[\s\S]*desktop\/dist\/asioDspWorker\.cjs/.test(builderCfg), 'electron-builder.yml must unpack desktop/dist/asioDspWorker.cjs');
 const x64Matches = builderCfg.match(/- x64/g) || [];
 assert.ok(x64Matches.length >= 2, 'Both nsis and portable targets must explicitly specify x64');
 
