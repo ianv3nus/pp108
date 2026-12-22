@@ -381,8 +381,12 @@ jobs:
             Remove-Item -Path $reportPath -Force -ErrorAction SilentlyContinue
           }
 
+          $timeoutMs = 60000
           $stdoutText = ''
           $stderrText = ''
+          $stdoutClosed = $false
+          $stderrClosed = $false
+          $timedOut = $false
           $verifyExit = $null
           $launchException = $null
           $proc = $null
@@ -409,10 +413,32 @@ jobs:
 
             $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
             $stderrTask = $proc.StandardError.ReadToEndAsync()
-            $proc.WaitForExit()
-            $stdoutText = $stdoutTask.GetAwaiter().GetResult()
-            $stderrText = $stderrTask.GetAwaiter().GetResult()
-            $verifyExit = [int]$proc.ExitCode
+
+            if (-not $proc.WaitForExit($timeoutMs)) {
+              $timedOut = $true
+              try {
+                $proc.Kill($true)
+              } catch {
+                Write-Warning "No se pudo terminar el árbol de procesos Electron con Kill(true): $($_.Exception.Message)"
+              }
+              try {
+                [void]$proc.WaitForExit(10000)
+              } catch {
+                Write-Warning "No se pudo esperar la terminación de Electron tras Kill(true): $($_.Exception.Message)"
+              }
+            }
+
+            $stdoutClosed = $stdoutTask.Wait(5000)
+            if ($stdoutClosed) {
+              $stdoutText = $stdoutTask.Result
+            }
+            $stderrClosed = $stderrTask.Wait(5000)
+            if ($stderrClosed) {
+              $stderrText = $stderrTask.Result
+            }
+            if ($proc.HasExited) {
+              $verifyExit = [int]$proc.ExitCode
+            }
           } catch {
             $launchException = $_.Exception
           } finally {
@@ -430,14 +456,18 @@ jobs:
           }
 
           Write-Host "=== ELECTRON STDOUT ==="
-          if ([string]::IsNullOrEmpty($stdoutText)) {
+          if (-not $stdoutClosed) {
+            Write-Host "(stream stdout no cerró tras 5s; salida incompleta o handle retenido)"
+          } elseif ([string]::IsNullOrEmpty($stdoutText)) {
             Write-Host "(vacío)"
           } else {
             Write-Host $stdoutText
           }
 
           Write-Host "=== ELECTRON STDERR ==="
-          if ([string]::IsNullOrEmpty($stderrText)) {
+          if (-not $stderrClosed) {
+            Write-Host "(stream stderr no cerró tras 5s; salida incompleta o handle retenido)"
+          } elseif ([string]::IsNullOrEmpty($stderrText)) {
             Write-Host "(vacío)"
           } else {
             Write-Host $stderrText
@@ -445,6 +475,16 @@ jobs:
 
           if ($null -ne $launchException) {
             Write-Error ("Excepción al lanzar Electron ($electronExe): $($launchException.GetType().FullName): $($launchException.Message)`n$($launchException.ToString())")
+            exit 1
+          }
+
+          if ($timedOut) {
+            Write-Error "ELECTRON TIMEOUT (60 seconds)"
+            exit 1
+          }
+
+          if (-not $stdoutClosed) {
+            Write-Error "Electron terminó (exit=$verifyExit), pero stdout no cerró en 5 segundos."
             exit 1
           }
 
