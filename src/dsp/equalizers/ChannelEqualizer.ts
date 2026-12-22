@@ -21,4 +21,5 @@ export interface ChannelEqualizer {
   ): void;
   reset(): void;
   processSample(x: number): number;
+  isIdentityAndZeroState?(): boolean;
 }

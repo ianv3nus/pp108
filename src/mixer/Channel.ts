@@ -494,6 +494,27 @@ export class MixerChannel {
     this.cleanRecordEq?.reset();
   }
 
+  public getAreSmoothersSettled(): boolean {
+    return this.allSmoothersSettled;
+  }
+
+  public getCachedFaderGain(): number {
+    return this.cachedFaderGain;
+  }
+
+  public getCachedPanCos(): number {
+    return this.cachedPanCos;
+  }
+
+  public getCachedPanSin(): number {
+    return this.cachedPanSin;
+  }
+
+  public isEqIdentityAndZeroState(): boolean {
+    if (this.state.eqBypassed) return true;
+    return this.eq.isIdentityAndZeroState ? this.eq.isIdentityAndZeroState() : false;
+  }
+
   public processSample(
     rawInput: number,
     routingEngine?: UniversalRoutingEngine,

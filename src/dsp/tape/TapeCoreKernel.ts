@@ -3871,6 +3871,7 @@ export class Tascam244DspKernel {
       const hasChunks1 = !bpRec1 && this.tape.hasTrackChunks(1);
       const hasChunks2 = !bpRec2 && this.tape.hasTrackChunks(2);
       const hasChunks3 = !bpRec3 && this.tape.hasTrackChunks(3);
+      const anyChunksReadable = hasChunks0 || hasChunks1 || hasChunks2 || hasChunks3;
       const cw = this.cubicWinScratch;
       const xtBuf = this.crosstalkBuf;
       const xtLin = this.crosstalkLin;
@@ -3881,81 +3882,105 @@ export class Tascam244DspKernel {
       let minVel = Infinity;
       let maxVel = -Infinity;
 
-      for (let i = 0; i < count; i++) {
-        this.transport.stepMotionSample(dtPerSample, snap);
-        const posM = snap.positionMeters;
-        const vel = snap.linearVelocityMetersPerSec;
-        posBuf[i] = posM;
-        velBuf[i] = vel;
-        if (vel < minVel) minVel = vel;
-        if (vel > maxVel) maxVel = vel;
-
-        const exactSamplePos = posM * invReadSpeedTimesSr;
-        const idx0 = Math.floor(exactSamplePos);
-        const frac = exactSamplePos - idx0;
-        idxBuf[i] = idx0;
-        eraseBuf[i] = Math.floor((posM + eraseLeadMeters) * invNominalSpeedTimesSr);
-
-        let r0 = 0;
-        let r1 = 0;
-        let r2 = 0;
-        let r3 = 0;
-        if (useCubicInterp) {
-          const t2 = frac * frac;
-          const t3 = t2 * frac;
-          if (hasChunks0 && this.tape.readCubicWindow(0, idx0, cw)) {
-            const sm1 = cw[0], s0 = cw[1], s1 = cw[2], s2 = cw[3];
-            r0 = 0.5 * (2 * s0 + (-sm1 + s1) * frac + (2 * sm1 - 5 * s0 + 4 * s1 - s2) * t2 + (-sm1 + 3 * s0 - 3 * s1 + s2) * t3);
-          }
-          if (hasChunks1 && this.tape.readCubicWindow(1, idx0, cw)) {
-            const sm1 = cw[0], s0 = cw[1], s1 = cw[2], s2 = cw[3];
-            r1 = 0.5 * (2 * s0 + (-sm1 + s1) * frac + (2 * sm1 - 5 * s0 + 4 * s1 - s2) * t2 + (-sm1 + 3 * s0 - 3 * s1 + s2) * t3);
-          }
-          if (hasChunks2 && this.tape.readCubicWindow(2, idx0, cw)) {
-            const sm1 = cw[0], s0 = cw[1], s1 = cw[2], s2 = cw[3];
-            r2 = 0.5 * (2 * s0 + (-sm1 + s1) * frac + (2 * sm1 - 5 * s0 + 4 * s1 - s2) * t2 + (-sm1 + 3 * s0 - 3 * s1 + s2) * t3);
-          }
-          if (hasChunks3 && this.tape.readCubicWindow(3, idx0, cw)) {
-            const sm1 = cw[0], s0 = cw[1], s1 = cw[2], s2 = cw[3];
-            r3 = 0.5 * (2 * s0 + (-sm1 + s1) * frac + (2 * sm1 - 5 * s0 + 4 * s1 - s2) * t2 + (-sm1 + 3 * s0 - 3 * s1 + s2) * t3);
-          }
-        } else {
-          if (hasChunks0 && this.tape.readLinearPair(0, idx0, cw)) {
-            r0 = cw[0] + (cw[1] - cw[0]) * frac;
-          }
-          if (hasChunks1 && this.tape.readLinearPair(1, idx0, cw)) {
-            r1 = cw[0] + (cw[1] - cw[0]) * frac;
-          }
-          if (hasChunks2 && this.tape.readLinearPair(2, idx0, cw)) {
-            r2 = cw[0] + (cw[1] - cw[0]) * frac;
-          }
-          if (hasChunks3 && this.tape.readLinearPair(3, idx0, cw)) {
-            r3 = cw[0] + (cw[1] - cw[0]) * frac;
-          }
+      if (blockStartPos > 0) {
+        const range = this.transport.stepSteadyMotionBlock(dtPerSample, count, posBuf, velBuf);
+        minVel = range.minVel;
+        maxVel = range.maxVel;
+      } else {
+        for (let i = 0; i < count; i++) {
+          this.transport.stepMotionSample(dtPerSample, snap);
+          const posM = snap.positionMeters;
+          const vel = snap.linearVelocityMetersPerSec;
+          posBuf[i] = posM;
+          velBuf[i] = vel;
+          if (vel < minVel) minVel = vel;
+          if (vel > maxVel) maxVel = vel;
         }
+      }
 
-        if (r0 !== 0 || r1 !== 0 || r2 !== 0 || r3 !== 0) {
-          applyTrackCrosstalk(r0, r1, r2, r3, xtBuf, xtLin);
-          bpT0[i] = xtBuf[0];
-          bpT1[i] = xtBuf[1];
-          bpT2[i] = xtBuf[2];
-          bpT3[i] = xtBuf[3];
-        } else {
+      if (!anyChunksReadable && !blockIsRecording) {
+        for (let i = 0; i < count; i++) {
           bpT0[i] = 0;
           bpT1[i] = 0;
           bpT2[i] = 0;
           bpT3[i] = 0;
         }
+      } else {
+        for (let i = 0; i < count; i++) {
+          const posM = posBuf[i];
+          const exactSamplePos = posM * invReadSpeedTimesSr;
+          const idx0 = Math.floor(exactSamplePos);
+          const frac = exactSamplePos - idx0;
+          idxBuf[i] = idx0;
+          eraseBuf[i] = Math.floor((posM + eraseLeadMeters) * invNominalSpeedTimesSr);
+
+          let r0 = 0;
+          let r1 = 0;
+          let r2 = 0;
+          let r3 = 0;
+          if (useCubicInterp) {
+            const t2 = frac * frac;
+            const t3 = t2 * frac;
+            if (hasChunks0 && this.tape.readCubicWindow(0, idx0, cw)) {
+              const sm1 = cw[0], s0 = cw[1], s1 = cw[2], s2 = cw[3];
+              r0 = 0.5 * (2 * s0 + (-sm1 + s1) * frac + (2 * sm1 - 5 * s0 + 4 * s1 - s2) * t2 + (-sm1 + 3 * s0 - 3 * s1 + s2) * t3);
+            }
+            if (hasChunks1 && this.tape.readCubicWindow(1, idx0, cw)) {
+              const sm1 = cw[0], s0 = cw[1], s1 = cw[2], s2 = cw[3];
+              r1 = 0.5 * (2 * s0 + (-sm1 + s1) * frac + (2 * sm1 - 5 * s0 + 4 * s1 - s2) * t2 + (-sm1 + 3 * s0 - 3 * s1 + s2) * t3);
+            }
+            if (hasChunks2 && this.tape.readCubicWindow(2, idx0, cw)) {
+              const sm1 = cw[0], s0 = cw[1], s1 = cw[2], s2 = cw[3];
+              r2 = 0.5 * (2 * s0 + (-sm1 + s1) * frac + (2 * sm1 - 5 * s0 + 4 * s1 - s2) * t2 + (-sm1 + 3 * s0 - 3 * s1 + s2) * t3);
+            }
+            if (hasChunks3 && this.tape.readCubicWindow(3, idx0, cw)) {
+              const sm1 = cw[0], s0 = cw[1], s1 = cw[2], s2 = cw[3];
+              r3 = 0.5 * (2 * s0 + (-sm1 + s1) * frac + (2 * sm1 - 5 * s0 + 4 * s1 - s2) * t2 + (-sm1 + 3 * s0 - 3 * s1 + s2) * t3);
+            }
+          } else {
+            if (hasChunks0 && this.tape.readLinearPair(0, idx0, cw)) {
+              r0 = cw[0] + (cw[1] - cw[0]) * frac;
+            }
+            if (hasChunks1 && this.tape.readLinearPair(1, idx0, cw)) {
+              r1 = cw[0] + (cw[1] - cw[0]) * frac;
+            }
+            if (hasChunks2 && this.tape.readLinearPair(2, idx0, cw)) {
+              r2 = cw[0] + (cw[1] - cw[0]) * frac;
+            }
+            if (hasChunks3 && this.tape.readLinearPair(3, idx0, cw)) {
+              r3 = cw[0] + (cw[1] - cw[0]) * frac;
+            }
+          }
+
+          if (r0 !== 0 || r1 !== 0 || r2 !== 0 || r3 !== 0) {
+            applyTrackCrosstalk(r0, r1, r2, r3, xtBuf, xtLin);
+            bpT0[i] = xtBuf[0];
+            bpT1[i] = xtBuf[1];
+            bpT2[i] = xtBuf[2];
+            bpT3[i] = xtBuf[3];
+          } else {
+            bpT0[i] = 0;
+            bpT1[i] = 0;
+            bpT2[i] = 0;
+            bpT3[i] = 0;
+          }
+        }
       }
 
       const heads = teac144PlaybackHeads!;
       const dolbyDecs = useDolbyB ? this.dolbyDecoders : null;
+      const trackAllZero = !anyChunksReadable && !blockIsRecording;
       for (let ch = 0; ch < 4; ch++) {
         const recActive = ch === 0 ? bpRec0 : ch === 1 ? bpRec1 : ch === 2 ? bpRec2 : bpRec3;
         if (recActive) continue;
         const buf = this.blkPlayTracks[ch];
         const head = heads[ch];
-        if (head.isGeometryUnchanged(1.0, minVel, maxVel, 0, 0)) {
+        if (trackAllZero && head.isZeroState()) {
+          // Keep head dynamic geometry synced in case speed/pitch moved while silent
+          if (!head.isGeometryUnchanged(1.0, minVel, maxVel, 0, 0)) {
+            head.updateDynamicHeadGeometry(1.0, velBuf[count - 1], 0, false, 0);
+          }
+        } else if (head.isGeometryUnchanged(1.0, minVel, maxVel, 0, 0)) {
           head.processPlaybackBlock(buf, count);
         } else {
           for (let i = 0; i < count; i++) {
@@ -3963,13 +3988,157 @@ export class Tascam244DspKernel {
             buf[i] = head.processPlaybackSample(buf[i]);
           }
         }
-        tapeStages[ch].processPlaybackBlockInPlace(buf, count);
+        tapeStages[ch].processPlaybackBlockInPlace(buf, count, 0, trackAllZero);
         if (dolbyDecs) {
           dolbyDecs[ch].processBlockInPlace(buf, count);
         }
       }
       snap.state = blockStartState;
       snap.headEngagement = 1.0;
+
+      // Block-hoisted steady-state mixer + bus + master + remix monitor + metering fast path
+      // for classic 4-track PLAY (0, 1, or 4 recorded tracks) when all DSP routing is idle.
+      if (
+        !blockIsRecording &&
+        !hasPgm4 &&
+        !hasAux2 &&
+        !hasTrackOutputs &&
+        !hasAuxOutputs &&
+        !hasAuxOutputs2 &&
+        !anyChMonSeen &&
+        !anyShadowMonSeen &&
+        !useRemixMonitorShadow &&
+        !hasMasterOrPdcInserts &&
+        !hasMachineAuxInsert &&
+        !hasMachineBusLInsert &&
+        !hasMachineBusRInsert &&
+        !hasUniversalGraphWork &&
+        !hasMainBusPdc &&
+        this.channelCount === 4 &&
+        isRemixMode &&
+        this.master.isSettled() &&
+        this.aux.isSettled() &&
+        this.monitoring.isSettled() &&
+        this.buses.isOverloadIdle() &&
+        !this.prepareCalibrationOscBlock() &&
+        this.previewTailSamplesRemaining[0] === 0 &&
+        this.previewTailSamplesRemaining[1] === 0 &&
+        this.previewTailSamplesRemaining[2] === 0 &&
+        this.previewTailSamplesRemaining[3] === 0 &&
+        this.channelActiveGainSmoothed[0] === this.channelActiveGainTarget[0] &&
+        this.channelActiveGainSmoothed[1] === this.channelActiveGainTarget[1] &&
+        this.channelActiveGainSmoothed[2] === this.channelActiveGainTarget[2] &&
+        this.channelActiveGainSmoothed[3] === this.channelActiveGainTarget[3]
+      ) {
+        let canUseBlockMixer = true;
+        for (let ch = 0; ch < 4; ch++) {
+          const st = this.channelStates[ch];
+          const chObj = this.channels[ch];
+          if (
+            (st.inputSelect !== 'tape' && st.inputSelect !== 'off') ||
+            st.auxMode !== 'off' ||
+            this.routingEngine.getChannelInsertMask(ch) !== 0 ||
+            !chObj.getAreSmoothersSettled() ||
+            !chObj.isEqIdentityAndZeroState()
+          ) {
+            canUseBlockMixer = false;
+            break;
+          }
+        }
+        if (canUseBlockMixer) {
+          const c0 = this.channels[0];
+          const c1 = this.channels[1];
+          const c2 = this.channels[2];
+          const c3 = this.channels[3];
+          const g0 = this.channelStates[0].inputSelect === 'tape' ? c0.getCachedFaderGain() * this.channelActiveGainSmoothed[0] : 0;
+          const g1 = this.channelStates[1].inputSelect === 'tape' ? c1.getCachedFaderGain() * this.channelActiveGainSmoothed[1] : 0;
+          const g2 = this.channelStates[2].inputSelect === 'tape' ? c2.getCachedFaderGain() * this.channelActiveGainSmoothed[2] : 0;
+          const g3 = this.channelStates[3].inputSelect === 'tape' ? c3.getCachedFaderGain() * this.channelActiveGainSmoothed[3] : 0;
+          const l0 = g0 * c0.getCachedPanCos(), r0 = g0 * c0.getCachedPanSin();
+          const l1 = g1 * c1.getCachedPanCos(), r1 = g1 * c1.getCachedPanSin();
+          const l2 = g2 * c2.getCachedPanCos(), r2 = g2 * c2.getCachedPanSin();
+          const l3 = g3 * c3.getCachedPanCos(), r3 = g3 * c3.getCachedPanSin();
+          const masterGain = this.master.getCachedMasterGain();
+          const phonesGain = this.monitoring.getLastPhonesGain();
+          const monOutScale = lineScale * phonesGain * internalToAudioScale;
+          const lineOutScale = lineScale * internalToAudioScale;
+          const lineOutL = hasLineOut ? ctx.lineOut![0] : null;
+          const lineOutR = hasLineOut ? ctx.lineOut![1] : null;
+          const mBufL = this.masterChainBufL;
+          const mBufR = this.masterChainBufR;
+          const preL = this.auxToRemixBufL;
+          const preR = this.auxToRemixBufR;
+          const ovL = this.busOverloadLBuf;
+          const ovR = this.busOverloadRBuf;
+          const railKnee = this.buses.getRailKnee();
+          const ovThresh = this.buses.getOverloadThresh();
+          const dbfs = METER_CALIBRATION.digital0DbfsInternal;
+
+          let anyHotBus = false;
+          for (let i = 0; i < count; i++) {
+            const s0 = bpT0[i];
+            const s1 = bpT1[i];
+            const s2 = bpT2[i];
+            const s3 = bpT3[i];
+            const bL = s0 * l0 + s1 * l1 + s2 * l2 + s3 * l3;
+            const bR = s0 * r0 + s1 * r1 + s2 * r2 + s3 * r3;
+            if (bL > railKnee || bL < -railKnee || bR > railKnee || bR < -railKnee || bL >= ovThresh || bL <= -ovThresh || bR >= ovThresh || bR <= -ovThresh) {
+              anyHotBus = true;
+              break;
+            }
+            const rmL = bL * masterGain;
+            const rmR = bR * masterGain;
+            preL[i] = bL;
+            preR[i] = bR;
+            mBufL[i] = rmL;
+            mBufR[i] = rmR;
+            ovL[i] = 0;
+            ovR[i] = 0;
+            outL[i] = rmL * monOutScale;
+            outR[i] = rmR * monOutScale;
+            if (lineOutL) {
+              lineOutL[i] = rmL * lineOutScale;
+              lineOutR![i] = rmR * lineOutScale;
+            }
+          }
+
+          if (!anyHotBus) {
+            this.lastRecordSampleIdx[0] = -1;
+            this.lastRecordSampleIdx[1] = -1;
+            this.lastRecordSampleIdx[2] = -1;
+            this.lastRecordSampleIdx[3] = -1;
+            this.recordMinWriteSampleIdx[0] = -1;
+            this.recordMinWriteSampleIdx[1] = -1;
+            this.recordMinWriteSampleIdx[2] = -1;
+            this.recordMinWriteSampleIdx[3] = -1;
+            this.toRecordBuf[0] = 0;
+            this.toRecordBuf[1] = 0;
+            this.toRecordBuf[2] = 0;
+            this.toRecordBuf[3] = 0;
+            this.recordMeterSampleBuf[0] = 0;
+            this.recordMeterSampleBuf[1] = 0;
+            this.recordMeterSampleBuf[2] = 0;
+            this.recordMeterSampleBuf[3] = 0;
+            this.recordMeterClipBuf[0] = false;
+            this.recordMeterClipBuf[1] = false;
+            this.recordMeterClipBuf[2] = false;
+            this.recordMeterClipBuf[3] = false;
+
+            const tapeClipThresh = reproClipThresh < dbfs ? reproClipThresh : dbfs;
+            for (let ch = 0; ch < 4; ch++) {
+              this.inputMeters[ch].processZeroBlock(count);
+              this.recordMeters[ch].processZeroBlock(count);
+              this.tapePlaybackMeters[ch].processBlock(this.blkPlayTracks[ch], count, tapeClipThresh);
+            }
+            this.masterPreFaderMeterL.processBlock(preL, count, dbfs, 0, ovL);
+            this.masterPreFaderMeterR.processBlock(preR, count, dbfs, 0, ovR);
+            this.masterMeterL.processBlock(mBufL, count, dbfs, 0, ovL);
+            this.masterMeterR.processBlock(mBufR, count, dbfs, 0, ovR);
+            this.silentStopFrames = 0;
+            return;
+          }
+        }
+      }
     }
 
     for (let i = 0; i < count; i++) {

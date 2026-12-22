@@ -433,6 +433,8 @@ export class DolbyBDecoder {
     let bs0 = this.cachedBs0;
     let ps = this.cachedPs;
     let invOnePlusG0 = 1 / (1 + kSide * bs0 * bf0);
+    const slideSpan = maxF - minSlidingHz;
+    const quietEnvLimit = 5e-5 / invRefThreshold;
 
     for (let i = offset; i < end; i++) {
       const tapeSample = buffer[i];
@@ -441,22 +443,26 @@ export class DolbyBDecoder {
         continue;
       }
 
-      if (env <= 0) {
+      if (env <= quietEnvLimit && cachedSlideHz === minSlidingHz) {
         fSlide = minSlidingHz;
       } else {
-        const ratio = env * invRefThreshold;
-        const powRatio = ratio * Math.sqrt(Math.sqrt(ratio));
-        fSlide = minSlidingHz + (maxF - minSlidingHz) * (powRatio / (1 + powRatio));
-      }
+        if (env <= 0) {
+          fSlide = minSlidingHz;
+        } else {
+          const ratio = env * invRefThreshold;
+          const powRatio = ratio * Math.sqrt(Math.sqrt(ratio));
+          fSlide = minSlidingHz + slideSpan * (powRatio / (1 + powRatio));
+        }
 
-      if (cachedSlideHz < 0 || env > 0) {
-        const tol = 0.5 > cachedSlideHz * 0.001 ? 0.5 : cachedSlideHz * 0.001;
-        if (cachedSlideHz < 0 || Math.abs(fSlide - cachedSlideHz) > tol) {
-          const ks = Math.tan(piOverSr * fSlide);
-          bs0 = 1 / (1 + ks);
-          ps = (1 - ks) / (1 + ks);
-          cachedSlideHz = fSlide;
-          invOnePlusG0 = 1 / (1 + kSide * bs0 * bf0);
+        if (cachedSlideHz < 0 || env > 0) {
+          const tol = 0.5 > cachedSlideHz * 0.001 ? 0.5 : cachedSlideHz * 0.001;
+          if (cachedSlideHz < 0 || Math.abs(fSlide - cachedSlideHz) > tol) {
+            const ks = Math.tan(piOverSr * fSlide);
+            bs0 = 1 / (1 + ks);
+            ps = (1 - ks) / (1 + ks);
+            cachedSlideHz = fSlide;
+            invOnePlusG0 = 1 / (1 + kSide * bs0 * bf0);
+          }
         }
       }
 

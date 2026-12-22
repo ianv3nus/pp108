@@ -575,21 +575,42 @@ export class MagneticTapeStage {
     return eqSignal + baseNoise + modNoise;
   }
 
+  public isPlaybackFiltersZeroState(): boolean {
+    return this.contourFilter.isZeroState() && this.playback70usFilter.isZeroState();
+  }
+
   /**
    * Bit-exact block version of processPlaybackSample() when tape is moving.
-   * Computes LCG base + modulation noise from the pre-filter signal into a pre-allocated
-   * scratch buffer, then runs contourFilter and playback70usFilter via register-local
-   * processBlockInPlace() loops before adding noise.
+   * When isAllZeroInput is true and both playback filters hold exact zero state,
+   * skips both biquad filters and writes bit-exact base magnetic noise directly.
    */
-  public processPlaybackBlockInPlace(buffer: Float64Array, count: number, offset = 0): void {
+  public processPlaybackBlockInPlace(
+    buffer: Float64Array,
+    count: number,
+    offset = 0,
+    isAllZeroInput = false
+  ): void {
     if (count <= 0) return;
+    const baseAmp = this.baseNoiseAmp;
+    const modAmp = this.modNoiseAmp;
+    let seed = this.noiseSeed;
+
+    if (isAllZeroInput && this.isPlaybackFiltersZeroState()) {
+      for (let i = 0; i < count; i++) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        const n1 = (seed / 0xffffffff) * 2 - 1;
+        // Advance LCG identically for n2 so noise seed stays bit-exact with non-zero path
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        buffer[offset + i] = n1 * baseAmp;
+      }
+      this.noiseSeed = seed;
+      return;
+    }
+
     if (this.playbackNoiseScratch.length < count) {
       this.playbackNoiseScratch = new Float64Array(count);
     }
     const noiseBuf = this.playbackNoiseScratch;
-    const baseAmp = this.baseNoiseAmp;
-    const modAmp = this.modNoiseAmp;
-    let seed = this.noiseSeed;
     for (let i = 0; i < count; i++) {
       const raw = buffer[offset + i];
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;

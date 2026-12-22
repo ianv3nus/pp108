@@ -62,6 +62,18 @@ export class StereoBusPair {
     return this.overloadL;
   }
 
+  public isOverloadIdle(): boolean {
+    return !this.overloadL && !this.overloadR && this.holdL === 0 && this.holdR === 0;
+  }
+
+  public getOverloadThresh(): number {
+    return this.overloadThresh;
+  }
+
+  public getRailKnee(): number {
+    return this.railKnee;
+  }
+
   public isRightOverloaded(): boolean {
     return this.overloadR;
   }

@@ -156,6 +156,7 @@ const CassetteWellLiveVisual: React.FC<{
       let rafId = 0;
       let cancelled = false;
       let lastTs = performance.now();
+      let lastDrawTs = 0;
       const radToDeg = 180 / Math.PI;
 
       const tick = (now: number) => {
@@ -171,17 +172,21 @@ const CassetteWellLiveVisual: React.FC<{
         angleLRef.current = (angleLRef.current - vL * dt * radToDeg) % 360;
         angleRRef.current = (angleRRef.current - vR * dt * radToDeg) % 360;
 
-        if (leftSpoolRef.current) {
-          leftSpoolRef.current.setAttribute(
-            'transform',
-            `rotate(${angleLRef.current.toFixed(1)} 72 64)`
-          );
-        }
-        if (rightSpoolRef.current) {
-          rightSpoolRef.current.setAttribute(
-            'transform',
-            `rotate(${angleRRef.current.toFixed(1)} 208 64)`
-          );
+        // Throttle DOM SVG attribute mutations to ~30 fps to prevent high-refresh (60-144 Hz) repaint churn
+        if (now - lastDrawTs >= 32) {
+          lastDrawTs = now;
+          if (leftSpoolRef.current) {
+            leftSpoolRef.current.setAttribute(
+              'transform',
+              `rotate(${angleLRef.current.toFixed(1)} 72 64)`
+            );
+          }
+          if (rightSpoolRef.current) {
+            rightSpoolRef.current.setAttribute(
+              'transform',
+              `rotate(${angleRRef.current.toFixed(1)} 208 64)`
+            );
+          }
         }
 
         if (Math.abs(vL) > 1e-4 || Math.abs(vR) > 1e-4) {

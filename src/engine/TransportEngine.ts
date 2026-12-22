@@ -822,6 +822,61 @@ export class TransportEngine {
     return this.stepMetaScratch.reachedTapeLimit;
   }
 
+  /**
+   * Bit-exact block transport stepper for steady PLAY/RECORD when the caller has
+   * already verified the block will not reach loop-out or end-of-tape.
+   * Avoids filling the full TransportSnapshot object on every sample.
+   */
+  public stepSteadyMotionBlock(
+    dtSeconds: number,
+    count: number,
+    posBuf: Float64Array,
+    velBuf: Float64Array
+  ): { minVel: number; maxVel: number } {
+    const dt = dtSeconds <= 0 ? 0 : dtSeconds >= 0.1 ? 0.1 : dtSeconds;
+    const nominalV = this.getActiveNominalSpeedMetersPerSec();
+    const effectivePitch = !this.hasPitchEnableSwitch || this.pitchEnabled ? this.pitchFraction : 0;
+    const targetPlayV = nominalV * (1 + effectivePitch);
+    const effectiveWfPercent =
+      this.transportConfig.wowFlutterPeakDinPercent.value + this.mediumAdditionalWowFlutterPercent;
+    const wowAmplitude = (effectiveWfPercent / 100) * 0.72;
+    const flutterAmplitude = (effectiveWfPercent / 100) * 0.28;
+    const dPhaseA = dt * 2 * Math.PI * 0.65;
+    const dPhaseB = dt * 2 * Math.PI * 5.8;
+
+    let phaseA = this.wowPhaseA;
+    let phaseB = this.wowPhaseB;
+    let posM = this.positionMeters;
+    let vel = this.linearVelocity;
+    let wf = 1;
+    let minVel = Infinity;
+    let maxVel = -Infinity;
+
+    for (let i = 0; i < count; i++) {
+      phaseA += dPhaseA;
+      phaseB += dPhaseB;
+      wf = 1 + Math.sin(phaseA) * wowAmplitude + Math.sin(phaseB) * flutterAmplitude;
+      vel = targetPlayV * wf;
+      if (vel !== 0) {
+        posM += vel * dt;
+      }
+      posBuf[i] = posM;
+      velBuf[i] = vel;
+      if (vel < minVel) minVel = vel;
+      if (vel > maxVel) maxVel = vel;
+    }
+
+    this.wowPhaseA = phaseA;
+    this.wowPhaseB = phaseB;
+    this.positionMeters = posM;
+    this.linearVelocity = vel;
+    this.headEngagement = 1.0;
+    this.stepMetaScratch.instantWowFlutterFactor = wf;
+    this.stepMetaScratch.reachedTapeLimit = null;
+    this.stepMetaScratch.anomalyDetected = null;
+    return { minVel, maxVel };
+  }
+
   public step(dtSeconds: number): TransportStepResult {
     this.integrateMotion(dtSeconds, true);
     const res = this.stepMetaScratch;

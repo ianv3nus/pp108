@@ -256,6 +256,14 @@ export class BiquadFilter {
     this.z2 = z2;
   }
 
+  public isZeroState(): boolean {
+    return this.z1 === 0 && this.z2 === 0;
+  }
+
+  public isIdentityAndZeroState(): boolean {
+    return this.coeffsSettled && this.isIdentity && this.z1 === 0 && this.z2 === 0;
+  }
+
   public processSample(x: number): number {
     if (!this.coeffsSettled) {
       const c = this.smoothCoeff;

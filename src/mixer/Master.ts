@@ -33,6 +33,10 @@ export class MasterSection {
     return this.smoothedMasterFader === this.masterFader;
   }
 
+  public getCachedMasterGain(): number {
+    return this.cachedMasterGain;
+  }
+
   public processSample(busL: number, busR: number): { masterL: number; masterR: number; masterGain: number } {
     if (this.smoothedMasterFader !== this.masterFader) {
       const diff = this.masterFader - this.smoothedMasterFader;

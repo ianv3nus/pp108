@@ -281,8 +281,9 @@ function writeRenderBlock(frames: number): boolean {
   return true;
 }
 
-function drainPendingCaptureBlocks(): void {
+function drainPendingCaptureBlocks(): number {
   const budgetUs = activeSampleRateHz > 0 ? (activeBlockFrames * 1e6) / activeSampleRateHz : 2666.7;
+  let drained = 0;
   while (readCaptureBlock(activeBlockFrames)) {
     const t0 = performance.now();
     try {
@@ -301,29 +302,53 @@ function drainPendingCaptureBlocks(): void {
       Atomics.add(ctrl, SAB_CTRL.WORKER_DEADLINE_MISSES, 1);
     }
     writeRenderBlock(activeBlockFrames);
+    drained += 1;
   }
+  return drained;
 }
 
 let pollTimer: NodeJS.Immediate | null = null;
+let backoffTimer: NodeJS.Timeout | null = null;
+let consecutiveEmptyWakes = 0;
+
+function clearScheduledTimers(): void {
+  if (pollTimer) {
+    clearImmediate(pollTimer);
+    pollTimer = null;
+  }
+  if (backoffTimer) {
+    clearTimeout(backoffTimer);
+    backoffTimer = null;
+  }
+}
 
 function schedulePump(): void {
+  pollTimer = null;
+  backoffTimer = null;
   if (shuttingDown || !running) return;
+  let drained = 0;
   if (nativeWaitForCapture) {
     // Low-jitter OS wake driven by C++ RT callback (SetEvent on Win32 / eventfd on Linux).
-    // Measure queue wait separately from DSP processing time and always check available frames
-    // even on timeout to guarantee zero lost wakeups.
+    // 15 ms fallback timeout avoids 500 Hz idle OS wakeups when stopped; RT SetEvent still wakes immediately.
     const waitT0 = performance.now();
-    const woken = nativeWaitForCapture(lastSeenSeq, 2);
+    const woken = nativeWaitForCapture(lastSeenSeq, 15);
     const waitUs = (performance.now() - waitT0) * 1000;
     const seqBeforeDrain = Atomics.load(ctrl, SAB_CTRL.CAPTURE_WRITE_SEQ) >>> 0;
     if (woken || seqBeforeDrain !== lastSeenSeq || availableCaptureFrames() >= activeBlockFrames) {
-      recordWaitUs(waitUs);
       lastSeenSeq = seqBeforeDrain;
-      drainPendingCaptureBlocks();
+      drained = drainPendingCaptureBlocks();
+      if (drained > 0) {
+        recordWaitUs(waitUs);
+        consecutiveEmptyWakes = 0;
+      } else {
+        consecutiveEmptyWakes += 1;
+      }
+    } else {
+      consecutiveEmptyWakes = 0;
     }
   } else {
     // Standalone / software-test fallback when native wait primitive is not attached.
-    drainPendingCaptureBlocks();
+    drained = drainPendingCaptureBlocks();
   }
 
   const nowMs = performance.now();
@@ -333,7 +358,13 @@ function schedulePump(): void {
   }
 
   if (running && !shuttingDown) {
-    pollTimer = setImmediate(schedulePump);
+    // Anti-spin guard: if repeated wakeups occur with no full capture block available
+    // (e.g. driver buffer-size transition), yield briefly instead of spinning on setImmediate.
+    if (nativeWaitForCapture && drained === 0 && consecutiveEmptyWakes >= 3) {
+      backoffTimer = setTimeout(schedulePump, 1);
+    } else {
+      pollTimer = setImmediate(schedulePump);
+    }
   }
 }
 
@@ -377,6 +408,7 @@ port.on('message', (cmd: AsioWorkerCommand) => {
     case 'start': {
       if (!running) {
         running = true;
+        consecutiveEmptyWakes = 0;
         lastSeenSeq = Atomics.load(ctrl, SAB_CTRL.CAPTURE_WRITE_SEQ) >>> 0;
         schedulePump();
       }
@@ -384,10 +416,8 @@ port.on('message', (cmd: AsioWorkerCommand) => {
     }
     case 'stop': {
       running = false;
-      if (pollTimer) {
-        clearImmediate(pollTimer);
-        pollTimer = null;
-      }
+      consecutiveEmptyWakes = 0;
+      clearScheduledTimers();
       postEvent({ type: 'stats', stats: buildWorkerStats() });
       postEvent({ type: 'stopAck' });
       break;
@@ -400,10 +430,8 @@ port.on('message', (cmd: AsioWorkerCommand) => {
     case 'shutdown': {
       running = false;
       shuttingDown = true;
-      if (pollTimer) {
-        clearImmediate(pollTimer);
-        pollTimer = null;
-      }
+      consecutiveEmptyWakes = 0;
+      clearScheduledTimers();
       core.handleMessage({ type: 'dispose' });
       process.exit(0);
     }
@@ -431,6 +459,12 @@ function warmupDisposableCore(): void {
     }
     dummyCore.process(warmInputs, discardL, discardR, frames);
   }
+  for (let ch = 0; ch < inCh; ch++) warmInputs[ch].fill(0);
+  dummyCore.handleMessage({ type: 'play' });
+  for (let b = 0; b < 256; b++) {
+    dummyCore.process(warmInputs, discardL, discardR, frames);
+  }
+  dummyCore.handleMessage({ type: 'stop' });
   dummyCore.handleMessage({ type: 'dispose' });
 }
 

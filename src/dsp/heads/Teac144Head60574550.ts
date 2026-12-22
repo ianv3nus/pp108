@@ -640,6 +640,15 @@ export class Teac144PlaybackHeadStage {
     this.coreZ1 = 0;
   }
 
+  public isZeroState(): boolean {
+    return (
+      this.coreZ1 === 0 &&
+      this.headBump.isZeroState() &&
+      this.wallaceGapLp.isZeroState() &&
+      this.azimuthTilt.isZeroState()
+    );
+  }
+
   public processPlaybackSample(x: number): number {
     if (!this.coreCoeffsSettled) {
       const c = this.smoothCoeff;

@@ -514,6 +514,7 @@ export class WorkletProcessorCore {
   // Reusable telemetry payload shell
   private readonly telemetryMsg: Extract<WorkletOutboundMessage, { type: 'telemetry' }>;
   private sentIdleZeroTelemetry = false;
+  private quietPlayTelemetrySkipCount = 0;
   private lastSentErrorCount = -1;
   private lastSentPdcLatencySamples = -1;
   private lastSentLimiterLookaheadSamples = -1;
@@ -2659,14 +2660,61 @@ export class WorkletProcessorCore {
           this.lastSentErrorCount === this.errorCount &&
           latencyTelemetryUnchanged &&
           transportSnapshotsEqual(tSnap, this.lastSentIdleTransport);
-        if (!isUnchangedStationaryZero) {
+        const isQuietPlayHissOnly =
+          !perfEnabled &&
+          !isStationaryState &&
+          tSnap.state === 'PLAY' &&
+          !hasClarionActivity &&
+          !hasX15Activity &&
+          !hasCutecActivity &&
+          !tel.busOverloadL &&
+          !tel.busOverloadR &&
+          tel.masterMeters[0].peak < 0.002 &&
+          tel.masterMeters[1].peak < 0.002 &&
+          tel.masterMeters[0].vu < 0.001 &&
+          tel.masterMeters[1].vu < 0.001 &&
+          !tel.masterMeters[0].clip &&
+          !tel.masterMeters[1].clip &&
+          tel.masterPreFaderMeters[0].peak < 0.002 &&
+          tel.masterPreFaderMeters[1].peak < 0.002 &&
+          tel.reelTapeMeter.peak < 0.002 &&
+          this.lastSentErrorCount === this.errorCount &&
+          latencyTelemetryUnchanged;
+        let skipQuietPlayTick = false;
+        if (isQuietPlayHissOnly) {
+          let anyChActive = false;
+          for (let ch = 0; ch < tel.channelMeters.length; ch++) {
+            const cm = tel.channelMeters[ch];
+            if (
+              tel.channelOverloadLeds[ch] ||
+              cm.input.peak >= 0.002 ||
+              cm.input.clip ||
+              cm.record.peak >= 0.002 ||
+              cm.record.clip ||
+              cm.tapePlayback.peak >= 0.002 ||
+              cm.tapePlayback.clip
+            ) {
+              anyChActive = true;
+              break;
+            }
+          }
+          if (!anyChActive) {
+            this.quietPlayTelemetrySkipCount = (this.quietPlayTelemetrySkipCount + 1) % 3;
+            skipQuietPlayTick = this.quietPlayTelemetrySkipCount !== 0;
+          } else {
+            this.quietPlayTelemetrySkipCount = 0;
+          }
+        } else {
+          this.quietPlayTelemetrySkipCount = 0;
+        }
+        if (!isUnchangedStationaryZero && !skipQuietPlayTick) {
           if (isStationaryState && isZeroMeters && !perfEnabled) {
             this.sentIdleZeroTelemetry = true;
             copyTransportSnapshot(this.lastSentIdleTransport, tSnap);
-            this.lastSentErrorCount = this.errorCount;
           } else {
             this.sentIdleZeroTelemetry = false;
           }
+          this.lastSentErrorCount = this.errorCount;
           this.lastSentPdcLatencySamples = latBreakdown.pdcLatencySamples;
           this.lastSentLimiterLookaheadSamples = latBreakdown.limiterLookaheadSamples;
           this.lastSentActiveMonitorPlaybackDelaySamples = activeMonDelay;

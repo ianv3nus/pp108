@@ -226,6 +226,73 @@ export class ChannelMeterAccumulator {
     }
   }
 
+  public processBlock(
+    buffer: Float32Array | Float64Array,
+    count: number,
+    clipThresh: number,
+    offset = 0,
+    overloadBuf?: Uint8Array
+  ): void {
+    if (count <= 0) return;
+    const instAlpha = this.instAlpha;
+    const vuAlpha = this.vuAlpha;
+    const peakDecay = this.peakDecayPerSample;
+    const peakHoldDur = this.peakHoldDurationSamples;
+    const clipHoldDur = this.clipHoldDurationSamples;
+
+    let instSq = this.instSq;
+    let vuSq = this.vuSq;
+    let peakHold = this.peakHold;
+    let peakHoldSamples = this.peakHoldSamples;
+    let clipHoldSamples = this.clipHoldSamples;
+
+    for (let i = 0; i < count; i++) {
+      const s = buffer[offset + i];
+      const absX = s < 0 ? -s : s;
+      const isClip = absX >= clipThresh || (overloadBuf !== undefined && overloadBuf[i] !== 0);
+      if (s === 0 && !isClip && instSq === 0 && vuSq === 0 && peakHold === 0 && clipHoldSamples === 0) {
+        continue;
+      }
+      const sq = s * s;
+      instSq += (sq - instSq) * instAlpha;
+      vuSq += (sq - vuSq) * vuAlpha;
+      if (sq === 0) {
+        if (instSq < 1e-15) instSq = 0;
+        if (vuSq < 1e-15) vuSq = 0;
+      }
+      if (absX >= peakHold) {
+        peakHold = absX;
+        peakHoldSamples = peakHoldDur;
+      } else if (peakHoldSamples > 0) {
+        peakHoldSamples--;
+      } else {
+        peakHold *= peakDecay;
+        if (peakHold < 1e-7) peakHold = 0;
+      }
+      if (isClip) {
+        clipHoldSamples = clipHoldDur;
+      } else if (clipHoldSamples > 0) {
+        clipHoldSamples--;
+      }
+    }
+
+    this.instSq = instSq;
+    this.vuSq = vuSq;
+    this.peakHold = peakHold;
+    this.peakHoldSamples = peakHoldSamples;
+    this.clipHoldSamples = clipHoldSamples;
+  }
+
+  public processZeroBlock(count: number): void {
+    if (count <= 0) return;
+    if (this.instSq === 0 && this.vuSq === 0 && this.peakHold === 0 && this.clipHoldSamples === 0) {
+      return;
+    }
+    for (let i = 0; i < count; i++) {
+      this.processSample(0, false);
+    }
+  }
+
   public isSettled(): boolean {
     return (
       this.instSq === 0 &&
